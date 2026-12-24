@@ -48,16 +48,11 @@ sudo mkdir -p /opt/server-gate
 sudo docker run --rm -it \
   -v /var/run/docker.sock:/var/run/docker.sock \
   -v /opt/server-gate:/out \
-  ghcr.io/magdyelsayyad/server-gate setup
+  ghcr.io/magdyelsayyad/server-gate setup -bundled
 cd /opt/server-gate && sudo docker compose up -d
 ```
 
-`setup` writes `docker-compose.yml`, `nginx.conf`, `.env` and the `state/` folder, and asks for the admin password (press Enter to generate one). It picks the nginx mode by itself:
-
-- **No container on port 80:** the gate runs its own nginx on 80/443.
-- **A container already publishes port 80** (like `edge-nginx`): the gate drives that one. See "Use an existing nginx" below.
-
-Override with `setup -bundled` or `setup -nginx <container>`. For a non-interactive install, pass the password with `-e GATE_ADMIN_PASSWORD=...` (leave out `-it`). Running `setup` again never touches `.env`, and only replaces the other files with `-force`.
+`setup` writes `docker-compose.yml`, `nginx.conf`, `.env` and the `state/` folder, and asks for the admin password (press Enter to generate one). `-bundled` makes the gate run its own nginx (`gate-nginx`) on ports 80 and 443. See "Standalone install" below for every step. For a non-interactive install, pass the password with `-e GATE_ADMIN_PASSWORD=...` (leave out `-it`). Running `setup` again never touches `.env`, and only replaces the other files with `-force`.
 
 Then from your own computer:
 
@@ -68,31 +63,136 @@ ssh -L 7070:127.0.0.1:7070 you@your-server
 
 **Update:** `cd /opt/server-gate && sudo docker compose pull && sudo docker compose up -d`. To stay on one version, set `GATE_IMAGE` in `.env` to a `:sha-<commit>` or `:<version>` tag.
 
-## Use an existing nginx
+### Build on the server instead (no registry)
 
-If nginx already runs in Docker (for example a container named `edge-nginx`), `setup` detects it and the gate drives it instead of starting its own (or force it with `setup -nginx edge-nginx`).
+To skip GHCR and GitHub Actions, build the image on the server itself:
 
-Then make three one-time changes to that nginx and recreate it.
+```bash
+git clone https://github.com/MagdyElsayyad/server-manager-tool.git ~/server-gate-src
+cd ~/server-gate-src
+sudo docker build --build-arg VERSION=$(git rev-parse --short HEAD) -t server-gate:local .
 
-**1. Mount the gate's folders** (in that nginx's compose service):
-
-```yaml
-  edge-nginx:
-    volumes:
-      # ...existing mounts...
-      - /opt/server-gate/state/vhosts:/etc/nginx/gate.d:ro
-      - /opt/server-gate/state/certs:/etc/nginx/gate-certs:ro
+sudo mkdir -p /opt/server-gate
+sudo docker run --rm -it \
+  -v /var/run/docker.sock:/var/run/docker.sock \
+  -v /opt/server-gate:/out \
+  server-gate:local setup -bundled -image server-gate:local
+cd /opt/server-gate && sudo docker compose up -d
 ```
 
-**2. Include them** inside the `http { }` block of its `nginx.conf`, after the existing includes:
+`setup -image` writes `GATE_IMAGE=server-gate:local` into `.env`, so compose uses the local image and only pulls `nginx`.
 
-```nginx
-    include /etc/nginx/gate.d/*.conf;
+**Update:** pull the source and rebuild, then recreate the gate. Don't run `docker compose pull`, because `server-gate:local` exists in no registry.
+
+```bash
+cd ~/server-gate-src && git pull
+sudo docker build --build-arg VERSION=$(git rev-parse --short HEAD) -t server-gate:local .
+cd /opt/server-gate && sudo docker compose up -d
 ```
 
-**3. Recreate nginx:** `docker compose up -d edge-nginx`.
+### Push an image to GHCR by hand (no GitHub Actions)
 
-The gate's **Nginx** page shows "Gate vhosts loaded: Yes" once this works. Nothing else changes: existing vhosts, certbot and deploy scripts keep working. A domain should be served either by a hand-written vhost or by the gate, not both. The domain form warns when a name is already used elsewhere.
+Build on your own computer and push to `ghcr.io/magdyelsayyad/server-gate`. Servers then install and update with the normal commands above.
+
+**1. Create a token.** GHCR accepts only classic personal access tokens:
+
+1. On GitHub, open **Settings → Developer settings → Personal access tokens → Tokens (classic)** (or go to https://github.com/settings/tokens).
+2. Click **Generate new token → Generate new token (classic)**.
+3. Give it a name (for example `ghcr-push`) and an expiration date.
+4. Tick **`write:packages`**. GitHub ticks `read:packages` with it. Leave everything else unticked.
+5. Click **Generate token** and copy it right away, because GitHub shows it only once.
+
+**2. Sign in, build and push:**
+
+```bash
+echo '<your-token>' | docker login ghcr.io -u magdyelsayyad --password-stdin
+
+docker buildx build --platform linux/amd64,linux/arm64 \
+  --build-arg VERSION=$(git rev-parse --short HEAD) \
+  -t ghcr.io/magdyelsayyad/server-gate:latest \
+  -t ghcr.io/magdyelsayyad/server-gate:sha-$(git rev-parse --short HEAD) \
+  --push .
+```
+
+On Windows PowerShell, `\` doesn't continue a line, so use this instead. It breaks lines with a backtick:
+
+```powershell
+'<your-token>' | docker login ghcr.io -u magdyelsayyad --password-stdin
+
+$sha = git rev-parse --short HEAD
+docker buildx build --platform linux/amd64,linux/arm64 `
+  --build-arg VERSION=$sha `
+  -t ghcr.io/magdyelsayyad/server-gate:latest `
+  -t ghcr.io/magdyelsayyad/server-gate:sha-$sha `
+  --push .
+```
+
+If buildx says multi-platform builds aren't supported, create a builder once with `docker buildx create --use`. Keep the token out of the repo and out of `.env` files. Revoke it from the same GitHub page when you no longer need it.
+
+**3. Make the package public.** GitHub makes a package pushed by hand private, so servers can't pull it and `setup` fails with `error from registry: unauthorized`. You only need to do this once:
+
+1. Open https://github.com/magdyelsayyad?tab=packages and click **server-gate**.
+2. Click **Package settings** at the bottom of the right sidebar.
+3. Under **Danger Zone**, click **Change visibility**, choose **Public**, type the package name to confirm, and click **I understand the consequences, change package visibility**.
+
+Check it from any machine that isn't signed in to GHCR: `docker pull ghcr.io/magdyelsayyad/server-gate:latest` should now work.
+
+To keep the package private instead, sign in on each server before running `setup` or `docker compose pull`. Use a separate classic token with only `read:packages` ticked, not your push token:
+
+```bash
+echo '<read-token>' | sudo docker login ghcr.io -u magdyelsayyad --password-stdin
+```
+
+## Standalone install
+
+On a fresh server with nothing on ports 80 and 443, the gate runs its own nginx (`gate-nginx`) next to itself. These are the full steps, starting from an empty Ubuntu or Debian server.
+
+**1. Install Docker** (skip this if `docker compose version` already works):
+
+```bash
+curl -fsSL https://get.docker.com | sudo sh
+```
+
+**2. Open ports 80 and 443** in the firewall and in your cloud provider's security group. With `ufw`:
+
+```bash
+sudo ufw allow 80/tcp && sudo ufw allow 443/tcp
+```
+
+Don't open port 7070. Until the gate has its own domain, you reach it through an SSH tunnel.
+
+**3. Point DNS at the server:** for each domain you will serve (for example `panel.example.com` and `app.example.com`), add an A record with the server's public IP.
+
+**4. Write the files**, forcing the bundled nginx:
+
+```bash
+sudo mkdir -p /opt/server-gate
+sudo docker run --rm -it \
+  -v /var/run/docker.sock:/var/run/docker.sock \
+  -v /opt/server-gate:/out \
+  ghcr.io/magdyelsayyad/server-gate setup -bundled
+```
+
+Type an admin password of at least 12 characters, or press Enter to have one generated. A generated password is printed once and saved in `/opt/server-gate/.env`. If you built the image on the server, end the command with `server-gate:local setup -bundled -image server-gate:local` instead.
+
+**5. Start the gate and its nginx:**
+
+```bash
+cd /opt/server-gate && sudo docker compose up -d
+sudo docker compose ps
+```
+
+You should see two containers, `server-gate` and `gate-nginx`. After about 30 seconds, `server-gate` shows as `healthy`.
+
+**6. Sign in** from your own computer:
+
+```bash
+ssh -L 7070:127.0.0.1:7070 you@your-server
+```
+
+Open http://localhost:7070 and sign in with `GATE_ADMIN_USER` and `GATE_ADMIN_PASSWORD` from `.env`. Then follow "Give the gate its own address" below.
+
+If `docker compose up` reports that port 80 or 443 is already allocated, something else is listening there. Find it with `sudo ss -ltnp 'sport = :80'`, stop it (for example `sudo systemctl disable --now nginx`), then run `docker compose up -d` again.
 
 ## Give the gate its own address
 
@@ -125,9 +225,9 @@ Allowlist lockout: set `GATE_ALLOWED_IPS=<your ip>` in `.env` and run `docker co
 | Variable | Default | Meaning |
 |---|---|---|
 | `GATE_IMAGE` | `ghcr.io/magdyelsayyad/server-gate:latest` | Image to run; pin a tag to stop updates. |
-| `COMPOSE_PROFILES` | `bundled` | `bundled` starts the gate's nginx. Empty when using an existing nginx. |
-| `GATE_NGINX_CONTAINER` | `gate-nginx` | The nginx container the gate controls. |
-| `GATE_NGINX_CERT_DIR` | `/etc/nginx/gate-certs` | Where that nginx sees the gate's certificates. |
+| `COMPOSE_PROFILES` | `bundled` | `bundled` starts the gate's nginx. Leave it as is. |
+| `GATE_NGINX_CONTAINER` | `gate-nginx` | The nginx container the gate controls. Leave it as is. |
+| `GATE_NGINX_CERT_DIR` | `/etc/nginx/gate-certs` | Where nginx sees the gate's certificates. Leave it as is. |
 | `GATE_ADMIN_USER` | `admin` | Admin username. |
 | `GATE_ADMIN_PASSWORD` | required | Admin password, at least 12 characters. Wrap it in single quotes if it contains `$` or spaces. |
 | `GATE_ALLOWED_IPS` | empty | IPs or CIDRs allowed to open the gate, comma separated. |

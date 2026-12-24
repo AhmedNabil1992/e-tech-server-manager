@@ -47,10 +47,15 @@ func setup(args []string) int {
 	user := fl.String("user", "admin", "admin username")
 	img := fl.String("image", image, "image to run")
 	force := fl.Bool("force", false, "rewrite docker-compose.yml and nginx.conf if they exist (.env is never touched)")
+	port := fl.Int("port", 0, "open the gate directly at http://<server-ip>:<port> on every network interface (default: localhost:7070 only, reached through an SSH tunnel)")
 	if err := fl.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
 		}
+		return 2
+	}
+	if *port != 0 && (*port < 1 || *port > 65535 || *port == 80 || *port == 443) {
+		fmt.Fprintln(os.Stderr, "-port must be between 1 and 65535, and not 80 or 443 (nginx uses those).")
 		return 2
 	}
 	if *bundled && *nginxName != "" {
@@ -97,6 +102,10 @@ func setup(args []string) int {
 	envPath := filepath.Join(*dir, ".env")
 	if _, err := os.Stat(envPath); err == nil {
 		fmt.Println("Kept the existing .env")
+		if *port != 0 {
+			fmt.Printf("-port was not applied, because .env already exists. To open the gate on port %d, set\n", *port)
+			fmt.Printf("GATE_BIND=0.0.0.0 and GATE_PORT=%d in .env, then run docker compose up -d.\n", *port)
+		}
 		fmt.Printf("\nNext:  cd %s && docker compose pull && docker compose up -d\n", hostDir)
 		return 0
 	}
@@ -120,9 +129,14 @@ func setup(args []string) int {
 		return 1
 	}
 	v := struct {
-		Image, Nginx, User, Password string
-		Bundled                      bool
-	}{Image: *img, Nginx: "gate-nginx", User: *user, Password: pass, Bundled: existing == ""}
+		Image, Nginx, User, Password, Bind string
+		Port                               int
+		Bundled, Public                    bool
+	}{Image: *img, Nginx: "gate-nginx", User: *user, Password: pass, Bundled: existing == "",
+		Bind: "127.0.0.1", Port: 7070}
+	if *port != 0 {
+		v.Bind, v.Port, v.Public = "0.0.0.0", *port, true
+	}
 	if existing != "" {
 		v.Nginx = existing
 	}
@@ -138,11 +152,20 @@ func setup(args []string) int {
 	fmt.Println("Wrote .env")
 
 	fmt.Printf("\nDone. Start the gate:\n\n    cd %s && docker compose up -d\n\n", hostDir)
-	fmt.Println("Then, from your own computer:")
-	fmt.Println("    ssh -L 7070:127.0.0.1:7070 <you>@<this-server>")
-	fmt.Printf("    open http://localhost:7070 and sign in as %q\n", *user)
+	if v.Public {
+		fmt.Printf("Then open http://<this-server's-ip>:%d in a browser and sign in as %q\n", v.Port, *user)
+	} else {
+		fmt.Println("Then, from your own computer:")
+		fmt.Println("    ssh -L 7070:127.0.0.1:7070 <you>@<this-server>")
+		fmt.Printf("    open http://localhost:7070 and sign in as %q\n", *user)
+	}
 	if generated {
 		fmt.Printf("    password: %s   (saved in .env)\n", pass)
+	}
+	if v.Public {
+		fmt.Println("\nThe gate is open to the whole internet over plain HTTP, and anyone who signs in is root")
+		fmt.Println("on this server. Once you're in, add your IP under Settings -> Who can open the gate, and")
+		fmt.Println("give the gate its own HTTPS domain.")
 	}
 	if existing != "" {
 		fmt.Printf("\nOne-time step for your nginx (%q): mount the gate's folders into it, read-only,\n", existing)
