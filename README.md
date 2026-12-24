@@ -61,6 +61,25 @@ ssh -L 7070:127.0.0.1:7070 you@your-server
 # open http://localhost:7070 and sign in with GATE_ADMIN_USER / GATE_ADMIN_PASSWORD from .env
 ```
 
+### Open the gate directly on a port (no SSH tunnel)
+
+Add `-port <n>` to `setup` to open the gate at `http://<server-ip>:<n>` from any browser:
+
+```bash
+sudo docker run --rm -it \
+  -v /var/run/docker.sock:/var/run/docker.sock \
+  -v /opt/server-gate:/out \
+  ghcr.io/magdyelsayyad/server-gate setup -bundled -port 8080
+cd /opt/server-gate && sudo docker compose up -d
+# open http://<server-ip>:8080
+```
+
+This writes `GATE_BIND=0.0.0.0` and `GATE_PORT=8080` into `.env`. Any port works except 80 and 443, which nginx uses. If the port doesn't answer, allow it in your cloud provider's firewall or security group.
+
+To do the same on a gate that's already installed, edit `/opt/server-gate/.env`, set `GATE_BIND=0.0.0.0` and `GATE_PORT=<n>`, then run `sudo docker compose up -d`. Running `setup -port` again doesn't change an existing `.env`.
+
+**The page is then open to the whole internet over plain HTTP, and anyone who signs in is root on the server.** Your password crosses the network unencrypted. As soon as you're in, add your IP under **Settings → Who can open the gate**, and give the gate an HTTPS domain (see "Give the gate its own address"). After that, set `GATE_BIND=127.0.0.1` again so the plain-HTTP port is closed.
+
 **Update:** `cd /opt/server-gate && sudo docker compose pull && sudo docker compose up -d`. To stay on one version, set `GATE_IMAGE` in `.env` to a `:sha-<commit>` or `:<version>` tag.
 
 ### Build on the server instead (no registry)
@@ -159,7 +178,7 @@ curl -fsSL https://get.docker.com | sudo sh
 sudo ufw allow 80/tcp && sudo ufw allow 443/tcp
 ```
 
-Don't open port 7070. Until the gate has its own domain, you reach it through an SSH tunnel.
+Until the gate has its own domain, you reach it either through an SSH tunnel (the default) or directly on a port you choose with `-port` in step 4. Only in the second case does that port need to be open in your cloud provider's firewall.
 
 **3. Point DNS at the server:** for each domain you will serve (for example `panel.example.com` and `app.example.com`), add an A record with the server's public IP.
 
@@ -173,7 +192,7 @@ sudo docker run --rm -it \
   ghcr.io/magdyelsayyad/server-gate setup -bundled
 ```
 
-Type an admin password of at least 12 characters, or press Enter to have one generated. A generated password is printed once and saved in `/opt/server-gate/.env`. If you built the image on the server, end the command with `server-gate:local setup -bundled -image server-gate:local` instead.
+Type an admin password of at least 12 characters, or press Enter to have one generated. A generated password is printed once and saved in `/opt/server-gate/.env`. If you built the image on the server, end the command with `server-gate:local setup -bundled -image server-gate:local` instead. To open the gate directly in a browser without an SSH tunnel, add `-port 8080` (or any port other than 80 and 443) to the end of the command.
 
 **5. Start the gate and its nginx:**
 
@@ -184,22 +203,22 @@ sudo docker compose ps
 
 You should see two containers, `server-gate` and `gate-nginx`. After about 30 seconds, `server-gate` shows as `healthy`.
 
-**6. Sign in** from your own computer:
+**6. Sign in.** If you used `-port 8080`, open `http://<server-ip>:8080`. Otherwise, open a tunnel from your own computer:
 
 ```bash
 ssh -L 7070:127.0.0.1:7070 you@your-server
 ```
 
-Open http://localhost:7070 and sign in with `GATE_ADMIN_USER` and `GATE_ADMIN_PASSWORD` from `.env`. Then follow "Give the gate its own address" below.
+and open http://localhost:7070. Sign in with `GATE_ADMIN_USER` and `GATE_ADMIN_PASSWORD` from `.env`. Then follow "Give the gate its own address" below.
 
 If `docker compose up` reports that port 80 or 443 is already allocated, something else is listening there. Find it with `sudo ss -ltnp 'sport = :80'`, stop it (for example `sudo systemctl disable --now nginx`), then run `docker compose up -d` again.
 
 ## Give the gate its own address
 
-Once you can sign in over the SSH tunnel:
+Once you can sign in (through the SSH tunnel or the direct port):
 
 1. In **Settings → Who can open the gate**, click **Add my IP** and save. The gate refuses a list that would lock you out.
-2. In **Domains**, add `panel.example.com` → container `server-gate`, port `7070`, with HTTPS on. For a second lock at the nginx level, also put your IPs under "Only allow these IPs".
+2. In **Domains**, add `panel.example.com` → container `server-gate`, port `7070`, with HTTPS on. Use `7070` even if you chose another port with `-port`: that's the port inside the container. For a second lock at the nginx level, also put your IPs under "Only allow these IPs".
 3. Open `https://panel.example.com`.
 
 ## Security
@@ -211,7 +230,7 @@ The gate holds the Docker socket, so **anyone who can sign in is effectively roo
 - Failed sign-ins are limited to 8 per IP per 15 minutes. Sessions live in memory for 12 hours, so a restart signs everyone out.
 - Changes require a custom header and a same-origin check (CSRF). Cookies are `HttpOnly` and `SameSite=Strict`. The UI is served with a strict Content-Security-Policy.
 - Domain names, container names, IPs and ports are checked against strict patterns before they reach an nginx file. "Extra nginx directives" is the one free-form field, and `nginx -t` still checks it.
-- The port is bound to `127.0.0.1` by default. Don't publish it to the internet: reach it through the SSH tunnel or through nginx.
+- The port is bound to `127.0.0.1` by default. `setup -port` publishes it to the internet over plain HTTP: use that only to get started, then switch to an HTTPS domain and set `GATE_BIND=127.0.0.1` again.
 - The container runs with a read-only filesystem, no Linux capabilities and `no-new-privileges`.
 
 ### Locked out?
@@ -234,7 +253,7 @@ Allowlist lockout: set `GATE_ALLOWED_IPS=<your ip>` in `.env` and run `docker co
 | `GATE_ACME_EMAIL` | empty | Contact for Let's Encrypt (optional). |
 | `GATE_ACME_DIRECTORY` | Let's Encrypt production | Set to the staging URL to test. |
 | `GATE_SAMPLE_INTERVAL` | `15s` | Host sampling rate (containers: twice this). |
-| `GATE_BIND` / `GATE_PORT` | `127.0.0.1` / `7070` | Where the gate's own port is published. |
+| `GATE_BIND` / `GATE_PORT` | `127.0.0.1` / `7070` | Where the gate's own port is published. `setup -port <n>` sets `0.0.0.0` / `<n>`, which opens it at `http://<server-ip>:<n>`. |
 | `GATE_HTTP_PORT` / `GATE_HTTPS_PORT` | `80` / `443` | Ports of the bundled nginx. |
 | `GATE_TRUSTED_PROXIES` | private ranges | Proxies whose `X-Forwarded-For` is believed. |
 
