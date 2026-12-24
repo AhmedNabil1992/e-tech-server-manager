@@ -84,6 +84,42 @@ type State struct {
 	AllowedIPs  []string      `json:"allowedIPs"`
 	ACMEKey     string        `json:"acmeKey,omitempty"`
 	ACMEAccount string        `json:"acmeAccount,omitempty"` // directory URL the key is registered with
+
+	// Core only: the servers it controls, and the client certificate it shows them.
+	Servers []Agent  `json:"servers,omitempty"`
+	CoreTLS *KeyPair `json:"coreTLS,omitempty"`
+
+	// Agent only: the agent's own server certificate.
+	AgentTLS *KeyPair `json:"agentTLS,omitempty"`
+}
+
+// KeyPair is a PEM certificate and its PEM private key.
+type KeyPair struct {
+	Cert string `json:"cert"`
+	Key  string `json:"key"`
+}
+
+// Agent is a server the core controls through mg-server-gate-agent.
+type Agent struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Address string `json:"address"` // IP or host name the core dials
+	Port    int    `json:"port"`
+	// Secret is the pairing secret inside the token. It is kept so the token can be
+	// shown again, and to re-pair when the agent's certificate changes.
+	Secret  string    `json:"secret"`
+	AgentFP string    `json:"agentFP,omitempty"` // pinned SHA-256 of the agent's certificate, hex
+	Paired  time.Time `json:"paired,omitzero"`
+	Created time.Time `json:"created"`
+}
+
+func (s *State) Server(id string) *Agent {
+	for i := range s.Servers {
+		if s.Servers[i].ID == id {
+			return &s.Servers[i]
+		}
+	}
+	return nil
 }
 
 func (s *State) User(name string) *User {

@@ -1,4 +1,4 @@
-package server
+package node
 
 import (
 	"context"
@@ -11,15 +11,15 @@ import (
 	"time"
 
 	"servergate/internal/docker"
+	"servergate/internal/httpx"
 	"servergate/internal/metrics"
-	"servergate/internal/store"
 )
 
 var idRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$`)
 
 func validID(w http.ResponseWriter, id string) bool {
 	if !idRe.MatchString(id) {
-		writeErr(w, http.StatusBadRequest, "invalid container id")
+		httpx.WriteErr(w, http.StatusBadRequest, "invalid container id")
 		return false
 	}
 	return true
@@ -36,7 +36,7 @@ func parseRange(r *http.Request, def, maxD time.Duration) time.Duration {
 	return d
 }
 
-func (s *Server) isSelf(id, name string) bool {
+func (s *Node) isSelf(id, name string) bool {
 	return s.selfID != "" && (strings.HasPrefix(id, s.selfID) || name == s.selfID)
 }
 
@@ -71,7 +71,7 @@ func health(status string) string {
 	return ""
 }
 
-func (s *Server) views(list []docker.Container, stats map[string]metrics.CtrSample) []containerView {
+func (s *Node) views(list []docker.Container, stats map[string]metrics.CtrSample) []containerView {
 	byTarget := map[string][]string{}
 	for _, d := range s.st.Snapshot().Domains {
 		if d.TargetKind == "container" {
@@ -120,24 +120,24 @@ func dedupePorts(ps []docker.Port) []docker.Port {
 	return out
 }
 
-func (s *Server) getContainers(w http.ResponseWriter, r *http.Request, _ store.User) {
+func (s *Node) getContainers(w http.ResponseWriter, r *http.Request) {
 	list, err := s.dc.Containers(r.Context(), true)
 	if err != nil {
-		writeFail(w, err)
+		httpx.WriteFail(w, err)
 		return
 	}
 	_, stats, _ := s.col.Containers()
-	writeJSON(w, http.StatusOK, s.views(list, stats))
+	httpx.WriteJSON(w, http.StatusOK, s.views(list, stats))
 }
 
-func (s *Server) getContainer(w http.ResponseWriter, r *http.Request, _ store.User) {
+func (s *Node) getContainer(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if !validID(w, id) {
 		return
 	}
 	c, err := s.dc.Inspect(r.Context(), id)
 	if err != nil {
-		writeFail(w, err)
+		httpx.WriteFail(w, err)
 		return
 	}
 	nets := map[string]string{}
@@ -161,7 +161,7 @@ func (s *Server) getContainer(w http.ResponseWriter, r *http.Request, _ store.Us
 	if c.State.Health != nil {
 		h = c.State.Health.Status
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{
 		"id": c.ID, "name": c.Name, "image": c.Config.Image, "created": c.Created, "state": c.State.Status,
 		"running": c.State.Running, "exitCode": c.State.ExitCode, "startedAt": c.State.StartedAt,
 		"finishedAt": c.State.FinishedAt, "health": h, "restartCount": c.RestartCount,
@@ -171,18 +171,18 @@ func (s *Server) getContainer(w http.ResponseWriter, r *http.Request, _ store.Us
 	})
 }
 
-func (s *Server) postContainerAction(w http.ResponseWriter, r *http.Request, _ store.User) {
+func (s *Node) postContainerAction(w http.ResponseWriter, r *http.Request) {
 	id, action := r.PathValue("id"), r.PathValue("action")
 	if !validID(w, id) {
 		return
 	}
 	c, err := s.dc.Inspect(r.Context(), id)
 	if err != nil {
-		writeFail(w, err)
+		httpx.WriteFail(w, err)
 		return
 	}
 	if action == "stop" && s.isSelf(c.ID, c.Name) {
-		writeErr(w, http.StatusBadRequest, "the gate cannot stop itself; use docker compose on the server")
+		httpx.WriteErr(w, http.StatusBadRequest, "the gate cannot stop itself; use docker compose on the server")
 		return
 	}
 	if action == "stop" || action == "restart" {
@@ -191,35 +191,35 @@ func (s *Server) postContainerAction(w http.ResponseWriter, r *http.Request, _ s
 	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
 	defer cancel()
 	if err := s.dc.Action(ctx, c.ID, action); err != nil {
-		writeFail(w, err)
+		httpx.WriteFail(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
-func (s *Server) deleteContainer(w http.ResponseWriter, r *http.Request, _ store.User) {
+func (s *Node) deleteContainer(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if !validID(w, id) {
 		return
 	}
 	c, err := s.dc.Inspect(r.Context(), id)
 	if err != nil {
-		writeFail(w, err)
+		httpx.WriteFail(w, err)
 		return
 	}
 	if s.isSelf(c.ID, c.Name) || c.Name == s.cfg.NginxContainer {
-		writeErr(w, http.StatusBadRequest, "the gate and its nginx cannot be removed from here")
+		httpx.WriteErr(w, http.StatusBadRequest, "the gate and its nginx cannot be removed from here")
 		return
 	}
 	if c.State.Running {
-		writeErr(w, http.StatusBadRequest, "stop the container before removing it")
+		httpx.WriteErr(w, http.StatusBadRequest, "stop the container before removing it")
 		return
 	}
 	if err := s.dc.Remove(r.Context(), c.ID); err != nil {
-		writeFail(w, err)
+		httpx.WriteFail(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 type flushWriter struct {
@@ -233,7 +233,7 @@ func (f flushWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 
-func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request, id string) {
+func (s *Node) streamLogs(w http.ResponseWriter, r *http.Request, id string) {
 	q := r.URL.Query()
 	tail, _ := strconv.Atoi(q.Get("tail"))
 	if tail <= 0 {
@@ -243,7 +243,7 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request, id string) {
 	follow := q.Get("follow") == "1"
 	rc, err := s.dc.Logs(r.Context(), id, tail, follow, q.Get("timestamps") == "1")
 	if err != nil {
-		writeFail(w, err)
+		httpx.WriteFail(w, err)
 		return
 	}
 	defer rc.Close()
@@ -256,7 +256,7 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request, id string) {
 	_, _ = io.Copy(out, rc)
 }
 
-func (s *Server) getLogs(w http.ResponseWriter, r *http.Request, _ store.User) {
+func (s *Node) getLogs(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if !validID(w, id) {
 		return
@@ -264,12 +264,12 @@ func (s *Server) getLogs(w http.ResponseWriter, r *http.Request, _ store.User) {
 	s.streamLogs(w, r, id)
 }
 
-func (s *Server) getDiskUsage(w http.ResponseWriter, r *http.Request, _ store.User) {
+func (s *Node) getDiskUsage(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 50*time.Second)
 	defer cancel()
 	df, err := s.dc.DiskUsage(ctx)
 	if err != nil {
-		writeFail(w, err)
+		httpx.WriteFail(w, err)
 		return
 	}
 	var images, unused, vols, cache, cacheFree, rw int64
@@ -293,17 +293,17 @@ func (s *Server) getDiskUsage(w http.ResponseWriter, r *http.Request, _ store.Us
 	for _, c := range df.Containers {
 		rw += c.SizeRw
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{
 		"images": images, "imagesUnused": unused, "imageCount": len(df.Images), "layers": df.LayersSize,
 		"volumes": vols, "volumeCount": len(df.Volumes), "buildCache": cache, "buildCacheFree": cacheFree,
 		"containersRW": rw,
 	})
 }
 
-func (s *Server) postPrune(w http.ResponseWriter, r *http.Request, _ store.User) {
+func (s *Node) postPrune(w http.ResponseWriter, r *http.Request) {
 	var in struct{ What string }
-	if err := readJSON(r, &in); err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
+	if err := httpx.ReadJSON(r, &in); err != nil {
+		httpx.WriteErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
@@ -316,21 +316,21 @@ func (s *Server) postPrune(w http.ResponseWriter, r *http.Request, _ store.User)
 	case "buildcache":
 		n, err = s.dc.PruneBuildCache(ctx)
 	default:
-		writeErr(w, http.StatusBadRequest, "what must be images or buildcache")
+		httpx.WriteErr(w, http.StatusBadRequest, "what must be images or buildcache")
 		return
 	}
 	if err != nil {
-		writeFail(w, err)
+		httpx.WriteFail(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"reclaimed": n})
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"reclaimed": n})
 }
 
 // getTargets lists containers and their ports for the domain form.
-func (s *Server) getTargets(w http.ResponseWriter, r *http.Request, _ store.User) {
+func (s *Node) getTargets(w http.ResponseWriter, r *http.Request) {
 	list, err := s.dc.Containers(r.Context(), true)
 	if err != nil {
-		writeFail(w, err)
+		httpx.WriteFail(w, err)
 		return
 	}
 	type target struct {
@@ -353,16 +353,16 @@ func (s *Server) getTargets(w http.ResponseWriter, r *http.Request, _ store.User
 		out = append(out, t)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
-	writeJSON(w, http.StatusOK, out)
+	httpx.WriteJSON(w, http.StatusOK, out)
 }
 
-func (s *Server) getContainerMetrics(w http.ResponseWriter, r *http.Request, _ store.User) {
+func (s *Node) getContainerMetrics(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	if !validID(w, name) {
 		return
 	}
 	d := parseRange(r, time.Hour, 24*time.Hour)
-	writeJSON(w, http.StatusOK, map[string]any{"fields": metrics.ContainerFields, "points": nonNil(s.col.ContainerHistory(name, d))})
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"fields": metrics.ContainerFields, "points": nonNil(s.col.ContainerHistory(name, d))})
 }
 
 func nonNil(p []metrics.Point) []metrics.Point {

@@ -1,4 +1,4 @@
-package server
+package node
 
 import (
 	"context"
@@ -14,6 +14,7 @@ import (
 
 	"servergate/internal/auth"
 	"servergate/internal/config"
+	"servergate/internal/httpx"
 	"servergate/internal/store"
 )
 
@@ -121,19 +122,19 @@ func checkUnique(st *store.State, d *store.Domain) error {
 	return nil
 }
 
-func (s *Server) applyNginx(ctx context.Context) error {
+func (s *Node) applyNginx(ctx context.Context) error {
 	return s.ng.Apply(ctx, s.st.Snapshot().Domains)
 }
 
-func (s *Server) getDomains(w http.ResponseWriter, r *http.Request, _ store.User) {
+func (s *Node) getDomains(w http.ResponseWriter, r *http.Request) {
 	ds := s.st.Snapshot().Domains
 	if ds == nil {
 		ds = []store.Domain{}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"domains": ds, "acmeStaging": strings.Contains(s.cfg.ACMEDirectory, "staging")})
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"domains": ds, "acmeStaging": strings.Contains(s.cfg.ACMEDirectory, "staging")})
 }
 
-func (s *Server) issueLater(id string) {
+func (s *Node) issueLater(id string) {
 	go func() {
 		if err := s.certs.Issue(s.bg, id, false); err != nil {
 			log.Printf("certs: %s: %v", id, err)
@@ -141,16 +142,16 @@ func (s *Server) issueLater(id string) {
 	}()
 }
 
-func (s *Server) postDomain(w http.ResponseWriter, r *http.Request, _ store.User) {
+func (s *Node) postDomain(w http.ResponseWriter, r *http.Request) {
 	var in domainInput
-	if err := readJSON(r, &in); err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
+	if err := httpx.ReadJSON(r, &in); err != nil {
+		httpx.WriteErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	now := time.Now()
 	d := store.Domain{ID: auth.RandomToken(9), Enabled: true, Created: now, Updated: now, Cert: store.CertStatus{State: "none"}}
 	if err := in.normalise(&d); err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
+		httpx.WriteErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	if err := s.st.Update(func(st *store.State) error {
@@ -160,7 +161,7 @@ func (s *Server) postDomain(w http.ResponseWriter, r *http.Request, _ store.User
 		st.Domains = append(st.Domains, d)
 		return nil
 	}); err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
+		httpx.WriteErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	if err := s.applyNginx(r.Context()); err != nil {
@@ -168,20 +169,20 @@ func (s *Server) postDomain(w http.ResponseWriter, r *http.Request, _ store.User
 			st.Domains = slices.DeleteFunc(st.Domains, func(x store.Domain) bool { return x.ID == d.ID })
 			return nil
 		})
-		writeFail(w, err)
+		httpx.WriteFail(w, err)
 		return
 	}
 	if d.HTTPS && d.Enabled {
 		s.issueLater(d.ID)
 	}
-	writeJSON(w, http.StatusCreated, d)
+	httpx.WriteJSON(w, http.StatusCreated, d)
 }
 
-func (s *Server) putDomain(w http.ResponseWriter, r *http.Request, _ store.User) {
+func (s *Node) putDomain(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var in domainInput
-	if err := readJSON(r, &in); err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
+	if err := httpx.ReadJSON(r, &in); err != nil {
+		httpx.WriteErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	var old, next store.Domain
@@ -205,7 +206,7 @@ func (s *Server) putDomain(w http.ResponseWriter, r *http.Request, _ store.User)
 		*d = next
 		return nil
 	}); err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
+		httpx.WriteErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	if err := s.applyNginx(r.Context()); err != nil {
@@ -215,7 +216,7 @@ func (s *Server) putDomain(w http.ResponseWriter, r *http.Request, _ store.User)
 			}
 			return nil
 		})
-		writeFail(w, err)
+		httpx.WriteFail(w, err)
 		return
 	}
 	if old.Primary() != next.Primary() {
@@ -224,10 +225,10 @@ func (s *Server) putDomain(w http.ResponseWriter, r *http.Request, _ store.User)
 	if next.Enabled && next.HTTPS && (next.Cert.State == "none" || !s.ng.HasCert(next.Primary())) {
 		s.issueLater(id)
 	}
-	writeJSON(w, http.StatusOK, next)
+	httpx.WriteJSON(w, http.StatusOK, next)
 }
 
-func (s *Server) deleteDomain(w http.ResponseWriter, r *http.Request, _ store.User) {
+func (s *Node) deleteDomain(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var old store.Domain
 	idx := -1
@@ -240,7 +241,7 @@ func (s *Server) deleteDomain(w http.ResponseWriter, r *http.Request, _ store.Us
 		st.Domains = slices.Delete(st.Domains, idx, idx+1)
 		return nil
 	}); err != nil {
-		writeErr(w, http.StatusNotFound, err.Error())
+		httpx.WriteErr(w, http.StatusNotFound, err.Error())
 		return
 	}
 	if err := s.applyNginx(r.Context()); err != nil {
@@ -248,27 +249,27 @@ func (s *Server) deleteDomain(w http.ResponseWriter, r *http.Request, _ store.Us
 			st.Domains = slices.Insert(st.Domains, min(idx, len(st.Domains)), old)
 			return nil
 		})
-		writeFail(w, err)
+		httpx.WriteFail(w, err)
 		return
 	}
 	s.certs.RemoveFiles(old.Primary())
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
-func (s *Server) postCert(w http.ResponseWriter, r *http.Request, _ store.User) {
+func (s *Node) postCert(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var in struct {
 		SkipProbe bool `json:"skipProbe"`
 	}
-	_ = readJSON(r, &in)
+	_ = httpx.ReadJSON(r, &in)
 	snap := s.st.Snapshot()
 	d := snap.Domain(id)
 	if d == nil {
-		writeErr(w, http.StatusNotFound, "domain not found")
+		httpx.WriteErr(w, http.StatusNotFound, "domain not found")
 		return
 	}
 	if !d.Enabled || !d.HTTPS {
-		writeErr(w, http.StatusBadRequest, "enable the domain and HTTPS first")
+		httpx.WriteErr(w, http.StatusBadRequest, "enable the domain and HTTPS first")
 		return
 	}
 	go func() {
@@ -276,15 +277,15 @@ func (s *Server) postCert(w http.ResponseWriter, r *http.Request, _ store.User) 
 			log.Printf("certs: %s: %v", d.Primary(), err)
 		}
 	}()
-	writeJSON(w, http.StatusAccepted, map[string]any{"ok": true})
+	httpx.WriteJSON(w, http.StatusAccepted, map[string]any{"ok": true})
 }
 
 // postProbe checks each name reaches this server, without touching Let's Encrypt.
-func (s *Server) postProbe(w http.ResponseWriter, r *http.Request, _ store.User) {
+func (s *Node) postProbe(w http.ResponseWriter, r *http.Request) {
 	snap := s.st.Snapshot()
 	d := snap.Domain(r.PathValue("id"))
 	if d == nil {
-		writeErr(w, http.StatusNotFound, "domain not found")
+		httpx.WriteErr(w, http.StatusNotFound, "domain not found")
 		return
 	}
 	type result struct {
@@ -300,22 +301,22 @@ func (s *Server) postProbe(w http.ResponseWriter, r *http.Request, _ store.User)
 		}
 		out = append(out, res)
 	}
-	writeJSON(w, http.StatusOK, out)
+	httpx.WriteJSON(w, http.StatusOK, out)
 }
 
-func (s *Server) postConflicts(w http.ResponseWriter, r *http.Request, _ store.User) {
+func (s *Node) postConflicts(w http.ResponseWriter, r *http.Request) {
 	var in struct{ Names []string }
-	if err := readJSON(r, &in); err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
+	if err := httpx.ReadJSON(r, &in); err != nil {
+		httpx.WriteErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	c, err := s.ng.Conflicts(r.Context(), in.Names)
 	if err != nil {
-		writeFail(w, err)
+		httpx.WriteFail(w, err)
 		return
 	}
 	if c == nil {
 		c = []string{}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"conflicts": c})
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"conflicts": c})
 }

@@ -41,6 +41,22 @@ export const api = {
   stream: p => request("GET", p, undefined, true),
 };
 
+// ---- current server ------------------------------------------------------------
+// Everything about one server goes through /api/s/<id>/…: "local" is the core's own
+// server, any other id is an agent the core forwards the call to.
+
+export const current = { id: "local", name: "" };
+export const nodePath = p => `/api/s/${encodeURIComponent(current.id)}${p}`;
+export const node = {
+  get: p => api.get(nodePath(p)),
+  text: p => api.text(nodePath(p)),
+  post: (p, b = {}) => api.post(nodePath(p), b),
+  put: (p, b) => api.put(nodePath(p), b),
+  del: p => api.del(nodePath(p)),
+};
+// Hash link to a page of the current server.
+export const href = page => `#/${encodeURIComponent(current.id)}/${page}`;
+
 // ---- formatting ----------------------------------------------------------------
 
 const KB = 1024;

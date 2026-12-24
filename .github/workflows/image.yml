@@ -1,7 +1,9 @@
-name: Server Gate image
+name: MG Server Gate images
 
-# Builds this repo and publishes ghcr.io/magdyelsayyad/server-gate for
-# linux/amd64 and linux/arm64. Servers install it with `docker run ... setup`.
+# Builds this repo and publishes two images for linux/amd64 and linux/arm64:
+#   ghcr.io/magdyelsayyad/mg-server-gate        the core (panel)
+#   ghcr.io/magdyelsayyad/mg-server-gate-agent  the agent for every other server
+# Servers install them with `docker run ... setup`.
 #   push to master                            -> :latest and :sha-<short> (shown as the version)
 #   tag v1.2.3                                -> :1.2.3 and :sha-<short>
 on:
@@ -17,15 +19,23 @@ permissions:
   packages: write
 
 concurrency:
-  group: server-gate-image-${{ github.ref }}
+  group: mg-server-gate-image-${{ github.ref }}
   cancel-in-progress: true
 
 env:
-  IMAGE: ghcr.io/magdyelsayyad/server-gate
+  IMAGE: ghcr.io/magdyelsayyad/mg-server-gate
+  AGENT_IMAGE: ghcr.io/magdyelsayyad/mg-server-gate-agent
 
 jobs:
   image:
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - target: core
+            image: ghcr.io/magdyelsayyad/mg-server-gate
+          - target: agent
+            image: ghcr.io/magdyelsayyad/mg-server-gate-agent
     steps:
       - uses: actions/checkout@v4
 
@@ -40,7 +50,7 @@ jobs:
       - id: meta
         uses: docker/metadata-action@v5
         with:
-          images: ${{ env.IMAGE }}
+          images: ${{ matrix.image }}
           tags: |
             type=raw,value=latest,enable={{is_default_branch}}
             type=match,pattern=v(.*),group=1
@@ -49,6 +59,7 @@ jobs:
       - uses: docker/build-push-action@v6
         with:
           context: .
+          target: ${{ matrix.target }}
           platforms: linux/amd64,linux/arm64
           push: true
           tags: ${{ steps.meta.outputs.tags }}
@@ -56,5 +67,6 @@ jobs:
           build-args: |
             VERSION=${{ steps.meta.outputs.version }}
             IMAGE=${{ env.IMAGE }}:latest
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+            AGENT_IMAGE=${{ env.AGENT_IMAGE }}:latest
+          cache-from: type=gha,scope=${{ matrix.target }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.target }}

@@ -1,0 +1,236 @@
+package server
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"time"
+
+	"servergate/internal/auth"
+	"servergate/internal/fleet"
+	"servergate/internal/node"
+	"servergate/internal/store"
+)
+
+// agentImage is the agent image named in install commands. main sets it.
+var AgentImage = "ghcr.io/magdyelsayyad/mg-server-gate-agent:latest"
+
+// nodeAPI serves /api/s/{sid}/{rest...}: in process for the core's own server,
+// through the pinned mutual-TLS link for an agent.
+func (s *Server) nodeAPI(w http.ResponseWriter, r *http.Request, u store.User) {
+	sid := r.PathValue("sid")
+	r2 := r.Clone(r.Context())
+	r2.URL.Path, r2.URL.RawPath = "/"+r.PathValue("rest"), ""
+	r2.Header.Set(node.UserHeader, u.Name)
+	if sid == fleet.LocalID {
+		s.node.ServeHTTP(w, r2)
+		return
+	}
+	s.fleet.Proxy(w, r2, sid, u.Name)
+}
+
+type serverView struct {
+	ID      string       `json:"id"`
+	Name    string       `json:"name"`
+	Local   bool         `json:"local,omitempty"`
+	Address string       `json:"address,omitempty"`
+	Port    int          `json:"port,omitempty"`
+	Created time.Time    `json:"created,omitzero"`
+	Paired  time.Time    `json:"paired,omitzero"`
+	Status  fleet.Status `json:"status"`
+}
+
+func (s *Server) localStatus() fleet.Status {
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/overview", nil)
+	s.node.ServeHTTP(rec, req)
+	st := fleet.Status{Online: true, Paired: true, LastSeen: time.Now(), Checked: time.Now(), Version: s.Version}
+	if rec.Code == http.StatusOK {
+		st.Overview = json.RawMessage(rec.Body.Bytes())
+		var o struct {
+			Host struct {
+				Hostname string `json:"hostname"`
+			} `json:"host"`
+		}
+		if json.Unmarshal(st.Overview, &o) == nil {
+			st.Hostname = o.Host.Hostname
+		}
+	}
+	return st
+}
+
+func (s *Server) getServers(w http.ResponseWriter, r *http.Request, _ store.User) {
+	local := s.localStatus()
+	name := local.Hostname
+	if name == "" {
+		name = "This server"
+	}
+	out := []serverView{{ID: fleet.LocalID, Name: name, Local: true, Status: local}}
+	for _, a := range s.st.Snapshot().Servers {
+		out = append(out, serverView{ID: a.ID, Name: a.Name, Address: a.Address, Port: a.Port,
+			Created: a.Created, Paired: a.Paired, Status: s.fleet.Status(a.ID)})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"servers": out, "version": s.Version})
+}
+
+type serverInput struct {
+	Name    string `json:"name"`
+	Address string `json:"address"`
+	Port    int    `json:"port"`
+}
+
+func (in *serverInput) check() (name, addr string, err error) {
+	name = strings.TrimSpace(in.Name)
+	if name == "" || len(name) > 64 || strings.ContainsAny(name, "\r\n\t<>") {
+		return "", "", errors.New("give the server a name of 1-64 characters")
+	}
+	if in.Port == 80 || in.Port == 443 {
+		return "", "", errors.New("ports 80 and 443 belong to the agent server's nginx: pick another port, for example 7443")
+	}
+	addr, err = fleet.CheckAddress(in.Address, in.Port)
+	return name, addr, err
+}
+
+// coreHost guesses the address an agent will see the core come from: the host
+// this page was opened on. The user can change it in the install command.
+func coreHost(r *http.Request) string {
+	h := r.Host
+	if host, _, err := net.SplitHostPort(h); err == nil {
+		h = host
+	}
+	h = strings.Trim(h, "[]")
+	if h == "localhost" || strings.HasPrefix(h, "127.") || h == "::1" {
+		return "<this-core's-public-ip>"
+	}
+	return h
+}
+
+func (s *Server) tokenView(r *http.Request, a store.Agent) map[string]any {
+	tok := s.fleet.Token(a)
+	allow := coreHost(r)
+	cmd := fmt.Sprintf(`sudo mkdir -p /opt/mg-server-gate-agent
+sudo docker run --rm -it \
+  -v /var/run/docker.sock:/var/run/docker.sock \
+  -v /opt/mg-server-gate-agent:/out \
+  %s setup \
+  -token '%s' \
+  -port %d \
+  -allow '%s'
+cd /opt/mg-server-gate-agent && sudo docker compose up -d`, AgentImage, tok, a.Port, allow)
+	return map[string]any{"id": a.ID, "name": a.Name, "token": tok, "command": cmd, "allow": allow, "port": a.Port}
+}
+
+func (s *Server) postServer(w http.ResponseWriter, r *http.Request, _ store.User) {
+	var in serverInput
+	if err := readJSON(r, &in); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	name, addr, err := in.check()
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	a := store.Agent{ID: strings.ToLower(auth.RandomToken(6)), Name: name, Address: addr, Port: in.Port,
+		Secret: fleet.NewSecret(), Created: time.Now()}
+	a.ID = strings.NewReplacer("-", "x", "_", "y").Replace(a.ID)
+	if err := s.st.Update(func(st *store.State) error {
+		for _, o := range st.Servers {
+			if o.Address == a.Address && o.Port == a.Port {
+				return fmt.Errorf("%s:%d is already added as %s", a.Address, a.Port, o.Name)
+			}
+		}
+		if len(st.Servers) >= 200 {
+			return errors.New("at most 200 servers")
+		}
+		st.Servers = append(st.Servers, a)
+		return nil
+	}); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	log.Printf("fleet: added server %s (%s:%d)", a.Name, a.Address, a.Port)
+	s.fleet.Kick()
+	writeJSON(w, http.StatusCreated, s.tokenView(r, a))
+}
+
+func (s *Server) putServer(w http.ResponseWriter, r *http.Request, _ store.User) {
+	id := r.PathValue("id")
+	var in serverInput
+	if err := readJSON(r, &in); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	name, addr, err := in.check()
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := s.st.Update(func(st *store.State) error {
+		a := st.Server(id)
+		if a == nil {
+			return errors.New("server not found")
+		}
+		a.Name, a.Address, a.Port = name, addr, in.Port
+		return nil
+	}); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.fleet.Changed(id)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) getServerToken(w http.ResponseWriter, r *http.Request, _ store.User) {
+	snap := s.st.Snapshot()
+	a := snap.Server(r.PathValue("id"))
+	if a == nil {
+		writeErr(w, http.StatusNotFound, "server not found")
+		return
+	}
+	writeJSON(w, http.StatusOK, s.tokenView(r, *a))
+}
+
+// postServerToken replaces the token. The agent must be set up again with the new one.
+func (s *Server) postServerToken(w http.ResponseWriter, r *http.Request, _ store.User) {
+	id := r.PathValue("id")
+	var a store.Agent
+	if err := s.st.Update(func(st *store.State) error {
+		x := st.Server(id)
+		if x == nil {
+			return errors.New("server not found")
+		}
+		x.Secret, x.AgentFP, x.Paired = fleet.NewSecret(), "", time.Time{}
+		a = *x
+		return nil
+	}); err != nil {
+		writeErr(w, http.StatusNotFound, err.Error())
+		return
+	}
+	log.Printf("fleet: new token for %s; the old one no longer links", a.Name)
+	s.fleet.Changed(id)
+	writeJSON(w, http.StatusOK, s.tokenView(r, a))
+}
+
+func (s *Server) deleteServer(w http.ResponseWriter, r *http.Request, _ store.User) {
+	id := r.PathValue("id")
+	if err := s.st.Update(func(st *store.State) error {
+		n := len(st.Servers)
+		st.Servers = slices.DeleteFunc(st.Servers, func(a store.Agent) bool { return a.ID == id })
+		if len(st.Servers) == n {
+			return errors.New("server not found")
+		}
+		return nil
+	}); err != nil {
+		writeErr(w, http.StatusNotFound, err.Error())
+		return
+	}
+	s.fleet.Changed(id)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}

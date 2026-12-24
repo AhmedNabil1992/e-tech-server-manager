@@ -3,67 +3,52 @@ package server
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
 	"io"
 	"io/fs"
-	"log"
 	"net/http"
 	"net/netip"
 	"net/url"
-	"os"
 	"strings"
 	"sync/atomic"
 	"time"
 
-	"servergate/internal/alerts"
 	"servergate/internal/auth"
-	"servergate/internal/certs"
 	"servergate/internal/config"
-	"servergate/internal/docker"
-	"servergate/internal/metrics"
-	"servergate/internal/nginx"
+	"servergate/internal/fleet"
+	"servergate/internal/httpx"
 	"servergate/internal/store"
 )
 
 type Server struct {
 	cfg      *config.Config
 	st       *store.Store
-	dc       *docker.Client
-	ng       *nginx.Manager
-	col      *metrics.Collector
-	certs    *certs.Manager
-	al       *alerts.Manager
+	node     http.Handler // the core's own server
+	fleet    *fleet.Manager
+	acme     http.HandlerFunc
 	static   fs.FS
 	sessions *auth.Sessions
 	limiter  *auth.Limiter
 	allow    atomic.Pointer[[]netip.Prefix]
-	bg       context.Context
-	started  time.Time
-	selfID   string
 	Version  string
 }
 
 type Deps struct {
 	Config  *config.Config
 	Store   *store.Store
-	Docker  *docker.Client
-	Nginx   *nginx.Manager
-	Metrics *metrics.Collector
-	Certs   *certs.Manager
-	Alerts  *alerts.Manager
+	Node    http.Handler // node API of the core's own server
+	Fleet   *fleet.Manager
+	ACME    http.HandlerFunc // answers Let's Encrypt HTTP-01 challenges
 	Static  fs.FS
 	Version string
 }
 
 func New(ctx context.Context, d Deps) *Server {
 	s := &Server{
-		cfg: d.Config, st: d.Store, dc: d.Docker, ng: d.Nginx, col: d.Metrics, certs: d.Certs, al: d.Alerts,
-		static: d.Static, Version: d.Version, bg: ctx, started: time.Now(),
+		cfg: d.Config, st: d.Store, node: d.Node, fleet: d.Fleet, acme: d.ACME,
+		static: d.Static, Version: d.Version,
 		sessions: auth.NewSessions(12 * time.Hour),
 		limiter:  auth.NewLimiter(8, 15*time.Minute),
 	}
-	s.selfID, _ = os.Hostname()
 	s.reloadAllowlist()
 	go func() {
 		t := time.NewTicker(10 * time.Minute)
@@ -151,7 +136,7 @@ func (s *Server) isHTTPS(r *http.Request) bool {
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "ok") })
-	mux.HandleFunc("GET /.well-known/acme-challenge/{token}", s.certs.HandleChallenge)
+	mux.HandleFunc("GET /.well-known/acme-challenge/{token}", s.acme)
 	files := http.FileServerFS(s.static)
 	mux.Handle("GET /", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-cache")
@@ -238,37 +223,8 @@ func (s *Server) authed(h handler) http.HandlerFunc {
 
 // ---- JSON helpers -----------------------------------------------------------
 
-func writeJSON(w http.ResponseWriter, code int, v any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(code)
-	if err := json.NewEncoder(w).Encode(v); err != nil {
-		log.Printf("write json: %v", err)
-	}
-}
-
-func writeErr(w http.ResponseWriter, code int, msg string) {
-	writeJSON(w, code, map[string]string{"error": msg})
-}
-
-// writeFail maps an error to a response, passing nginx's own output through.
-func writeFail(w http.ResponseWriter, err error) {
-	var te *nginx.TestError
-	if errors.As(err, &te) {
-		writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": "nginx rejected the configuration", "output": te.Output})
-		return
-	}
-	var ae *docker.APIError
-	if errors.As(err, &ae) && ae.Status >= 400 && ae.Status < 500 {
-		writeErr(w, ae.Status, ae.Message)
-		return
-	}
-	writeErr(w, http.StatusBadGateway, err.Error())
-}
-
-func readJSON(r *http.Request, v any) error {
-	dec := json.NewDecoder(io.LimitReader(r.Body, 1<<20))
-	if err := dec.Decode(v); err != nil {
-		return errors.New("invalid JSON body")
-	}
-	return nil
-}
+var (
+	writeJSON = httpx.WriteJSON
+	writeErr  = httpx.WriteErr
+	readJSON  = httpx.ReadJSON
+)

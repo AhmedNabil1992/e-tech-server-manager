@@ -1,4 +1,4 @@
-// Command gate is a small server panel: host and container monitoring, Docker
+// Command gate is MG Server Gate, the core: a small server panel: host and container monitoring, Docker
 // control, and nginx domains with automatic Let's Encrypt certificates.
 package main
 
@@ -19,8 +19,10 @@ import (
 	"servergate/internal/certs"
 	"servergate/internal/config"
 	"servergate/internal/docker"
+	"servergate/internal/fleet"
 	"servergate/internal/metrics"
 	"servergate/internal/nginx"
+	"servergate/internal/node"
 	"servergate/internal/server"
 	"servergate/internal/store"
 	"servergate/web"
@@ -50,15 +52,7 @@ func run() error {
 	if err := syncAdmin(st, cfg.AdminUser, cfg.AdminPassword); err != nil {
 		return err
 	}
-	// A certificate request cut off by a restart would otherwise stay "pending".
-	_ = st.Update(func(s *store.State) error {
-		for i := range s.Domains {
-			if s.Domains[i].Cert.State == "pending" {
-				s.Domains[i].Cert.State, s.Domains[i].Cert.Error = "error", "interrupted by a restart; will retry"
-			}
-		}
-		return nil
-	})
+	_ = node.FixInterrupted(st)
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -73,8 +67,15 @@ func run() error {
 	apply := func(ctx context.Context) error { return ng.Apply(ctx, st.Snapshot().Domains) }
 	cm := certs.New(cfg, st, apply, ng.CertPaths)
 
-	srv := server.New(ctx, server.Deps{Config: cfg, Store: st, Docker: dc, Nginx: ng, Metrics: col, Certs: cm,
-		Alerts: al, Static: web.FS(), Version: version})
+	nd := node.New(ctx, node.Deps{Config: cfg, Store: st, Docker: dc, Nginx: ng, Metrics: col, Certs: cm,
+		Alerts: al, Version: version})
+	fl, err := fleet.New(st, version)
+	if err != nil {
+		return err
+	}
+	server.AgentImage = agentImage
+	srv := server.New(ctx, server.Deps{Config: cfg, Store: st, Node: nd.Handler(), Fleet: fl,
+		ACME: cm.HandleChallenge, Static: web.FS(), Version: version})
 
 	if v, err := dc.Version(ctx); err != nil {
 		log.Printf("docker: cannot reach %s: %v", cfg.DockerSocket, err)
@@ -84,7 +85,8 @@ func run() error {
 
 	go col.Run(ctx)
 	go cm.RenewLoop(ctx)
-	go initNginx(ctx, ng, apply)
+	go node.InitNginx(ctx, ng, apply)
+	go fl.Run(ctx, 15*time.Second)
 
 	hs := &http.Server{Addr: cfg.Listen, Handler: srv.Handler(), ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout: 30 * time.Second, IdleTimeout: 120 * time.Second, MaxHeaderBytes: 64 << 10}
@@ -94,31 +96,12 @@ func run() error {
 		defer cancel()
 		_ = hs.Shutdown(sctx)
 	}()
-	log.Printf("gate %s listening on %s (nginx container %q)", version, cfg.Listen, cfg.NginxContainer)
+	log.Printf("mg-server-gate %s listening on %s (nginx container %q)", version, cfg.Listen, cfg.NginxContainer)
 	if err := hs.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
 	time.Sleep(200 * time.Millisecond) // let the collector save its history
 	return nil
-}
-
-// initNginx waits for nginx, links it to the gate, and writes the current vhosts.
-func initNginx(ctx context.Context, ng *nginx.Manager, apply func(context.Context) error) {
-	for delay := 2 * time.Second; ; delay = min(delay*2, time.Minute) {
-		err := ng.Init(ctx)
-		if err == nil {
-			if err = apply(ctx); err == nil {
-				log.Printf("nginx: ready, gate reachable at %s", ng.GateUpstream())
-				return
-			}
-		}
-		log.Printf("nginx: %v (retrying in %s)", err, delay)
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(delay):
-		}
-	}
 }
 
 func subcommand(cmd string, args []string) int {

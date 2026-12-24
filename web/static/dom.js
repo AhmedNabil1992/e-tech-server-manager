@@ -54,6 +54,9 @@ const P = {
   check: "M5 12l5 5 9-10",
   lock: "M6 11h12v10H6zM8 11V7a4 4 0 118 0v4",
   gate: "M4 21V8l8-5 8 5v13M9 21v-7h6v7",
+  servers: "M4 4h16v6H4zM4 14h16v6H4zM8 7h.01M8 17h.01",
+  copy: "M9 9h11v11H9zM5 15H4V4h11v1",
+  key: "M15 7a4 4 0 11-3.9 4.9L3 20v-3h3v-3h3l2.1-2.1A4 4 0 0115 7z",
 };
 
 export function icon(name) {

@@ -1,0 +1,135 @@
+// Package node is the API for one server: monitoring, Docker, nginx domains and
+// alerts. The core serves it in process for its own server and proxies it to agents.
+package node
+
+import (
+	"context"
+	"log"
+	"net/http"
+	"os"
+	"time"
+
+	"servergate/internal/alerts"
+	"servergate/internal/certs"
+	"servergate/internal/config"
+	"servergate/internal/docker"
+	"servergate/internal/metrics"
+	"servergate/internal/nginx"
+	"servergate/internal/store"
+)
+
+// UserHeader carries the signed-in user's name from the core to a node.
+const UserHeader = "X-Gate-User"
+
+type Node struct {
+	cfg     *config.Config
+	st      *store.Store
+	dc      *docker.Client
+	ng      *nginx.Manager
+	col     *metrics.Collector
+	certs   *certs.Manager
+	al      *alerts.Manager
+	bg      context.Context
+	started time.Time
+	selfID  string
+	version string
+}
+
+type Deps struct {
+	Config  *config.Config
+	Store   *store.Store
+	Docker  *docker.Client
+	Nginx   *nginx.Manager
+	Metrics *metrics.Collector
+	Certs   *certs.Manager
+	Alerts  *alerts.Manager
+	Version string
+}
+
+func New(ctx context.Context, d Deps) *Node {
+	n := &Node{cfg: d.Config, st: d.Store, dc: d.Docker, ng: d.Nginx, col: d.Metrics, certs: d.Certs,
+		al: d.Alerts, bg: ctx, started: time.Now(), version: d.Version}
+	n.selfID, _ = os.Hostname()
+	return n
+}
+
+// Handler serves the node API. Paths have no prefix: GET /overview, GET /containers, ...
+// Callers authenticate the request before it gets here.
+func (s *Node) Handler() http.Handler {
+	m := http.NewServeMux()
+	// monitoring
+	m.HandleFunc("GET /overview", s.getOverview)
+	m.HandleFunc("GET /metrics/host", s.getHostMetrics)
+	m.HandleFunc("GET /metrics/container/{name}", s.getContainerMetrics)
+
+	// docker
+	m.HandleFunc("GET /containers", s.getContainers)
+	m.HandleFunc("GET /containers/{id}", s.getContainer)
+	m.HandleFunc("POST /containers/{id}/{action}", s.postContainerAction)
+	m.HandleFunc("DELETE /containers/{id}", s.deleteContainer)
+	m.HandleFunc("GET /containers/{id}/logs", s.getLogs)
+	m.HandleFunc("GET /docker/df", s.getDiskUsage)
+	m.HandleFunc("POST /docker/prune", s.postPrune)
+	m.HandleFunc("GET /targets", s.getTargets)
+
+	// domains
+	m.HandleFunc("GET /domains", s.getDomains)
+	m.HandleFunc("POST /domains", s.postDomain)
+	m.HandleFunc("PUT /domains/{id}", s.putDomain)
+	m.HandleFunc("DELETE /domains/{id}", s.deleteDomain)
+	m.HandleFunc("POST /domains/{id}/cert", s.postCert)
+	m.HandleFunc("POST /domains/{id}/probe", s.postProbe)
+	m.HandleFunc("POST /domains/conflicts", s.postConflicts)
+
+	// nginx
+	m.HandleFunc("GET /nginx/status", s.getNginxStatus)
+	m.HandleFunc("POST /nginx/test", s.postNginxTest)
+	m.HandleFunc("POST /nginx/reload", s.postNginxReload)
+	m.HandleFunc("GET /nginx/config", s.getNginxConfig)
+	m.HandleFunc("GET /nginx/logs", s.getNginxLogs)
+
+	// alerts
+	m.HandleFunc("GET /alerts", s.getAlerts)
+	m.HandleFunc("PUT /alerts/settings", s.putAlertSettings)
+	m.HandleFunc("POST /alerts/test", s.postAlertTest)
+	return m
+}
+
+func user(r *http.Request) string {
+	if u := r.Header.Get(UserHeader); u != "" {
+		return u
+	}
+	return "an admin"
+}
+
+// FixInterrupted marks certificate requests cut off by a restart, which would
+// otherwise stay "pending" forever.
+func FixInterrupted(st *store.Store) error {
+	return st.Update(func(s *store.State) error {
+		for i := range s.Domains {
+			if s.Domains[i].Cert.State == "pending" {
+				s.Domains[i].Cert.State, s.Domains[i].Cert.Error = "error", "interrupted by a restart; will retry"
+			}
+		}
+		return nil
+	})
+}
+
+// InitNginx waits for nginx, links it to the gate, and writes the current vhosts.
+func InitNginx(ctx context.Context, ng *nginx.Manager, apply func(context.Context) error) {
+	for delay := 2 * time.Second; ; delay = min(delay*2, time.Minute) {
+		err := ng.Init(ctx)
+		if err == nil {
+			if err = apply(ctx); err == nil {
+				log.Printf("nginx: ready, gate reachable at %s", ng.GateUpstream())
+				return
+			}
+		}
+		log.Printf("nginx: %v (retrying in %s)", err, delay)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(delay):
+		}
+	}
+}

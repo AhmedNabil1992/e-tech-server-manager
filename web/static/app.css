@@ -97,6 +97,15 @@ code, pre, .mono { font-family: var(--mono); font-size: 12.5px; }
 .side-foot { margin-top: auto; padding: 10px; color: var(--text-2); font-size: 12px; display: grid; gap: 6px; }
 .side-foot button { justify-self: start; }
 
+.main-col { min-width: 0; display: flex; flex-direction: column; }
+.offline:not(:empty) { padding: 16px 28px 0; max-width: 1280px; width: 100%; margin: 0 auto; box-sizing: border-box; }
+.nav-label { padding: 12px 10px 4px; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-2); }
+.switcher { margin: 0 2px 6px; width: auto; }
+.cmd { white-space: pre; user-select: all; }
+.dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--text-2); margin-right: 6px; }
+.dot.good { background: var(--good); }
+.dot.critical { background: var(--critical); }
+.dot.warning { background: var(--warning); }
 main { padding: 24px 28px 64px; min-width: 0; }
 .page { max-width: 1280px; margin: 0 auto; display: grid; gap: 20px; }
 .page-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; min-height: 34px; }
@@ -109,6 +118,9 @@ main { padding: 24px 28px 64px; min-width: 0; }
   .brand { padding: 0 8px 0 0; }
   .brand-host, .side-foot { display: none; }
   .nav { display: flex; gap: 2px; }
+  .nav-label { display: none; }
+  .switcher { margin: 0 6px; flex: none; }
+  .offline:not(:empty) { padding: 16px 16px 0; }
   main { padding: 16px; }
 }
 

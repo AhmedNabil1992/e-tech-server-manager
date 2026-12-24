@@ -1,17 +1,17 @@
-# Server Gate: monitoring, Docker control and nginx domains in one small container.
-# Written by `gate setup`. Settings live in .env next to this file.
+# MG Server Gate (core): monitoring, Docker control and nginx domains in one small container.
+# Written by `mg-server-gate setup`. Settings live in .env next to this file.
 #
 #   Start or apply .env changes:  docker compose up -d
 #   Update to the newest image:   docker compose pull && docker compose up -d
-name: server-gate
+name: mg-server-gate
 
 services:
   gate:
-    image: ${GATE_IMAGE:-ghcr.io/magdyelsayyad/server-gate:latest}
-    container_name: server-gate
+    image: ${GATE_IMAGE:-ghcr.io/magdyelsayyad/mg-server-gate:latest}
+    container_name: mg-server-gate
     restart: unless-stopped
     environment:
-      GATE_NGINX_CONTAINER: ${GATE_NGINX_CONTAINER:-gate-nginx}
+      GATE_NGINX_CONTAINER: ${GATE_NGINX_CONTAINER:-mg-gate-nginx}
       GATE_NGINX_CERT_DIR: ${GATE_NGINX_CERT_DIR:-/etc/nginx/gate-certs}
       GATE_ADMIN_USER: ${GATE_ADMIN_USER:-admin}
       GATE_ADMIN_PASSWORD: ${GATE_ADMIN_PASSWORD:?set GATE_ADMIN_PASSWORD in .env}
@@ -51,7 +51,8 @@ services:
   # the gate drives that one instead (GATE_NGINX_CONTAINER).
   nginx:
     image: nginx:1.27-alpine
-    container_name: gate-nginx
+    # Named after GATE_NGINX_CONTAINER, so the gate always finds it.
+    container_name: ${GATE_NGINX_CONTAINER:-mg-gate-nginx}
     profiles:
       - bundled
     restart: unless-stopped
@@ -72,4 +73,4 @@ services:
 
 networks:
   gate:
-    name: server-gate
+    name: mg-server-gate

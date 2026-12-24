@@ -1,6 +1,6 @@
-# Server Gate
+# MG Server Gate
 
-One small container to run a Docker server from the browser:
+One small container to run Docker servers from the browser: the one it runs on, plus any number of others through **mg-server-gate-agent** (see "Add more servers").
 
 - **Monitor** the host (CPU, memory, disk, network, disk I/O) and every container, with 7 days of history.
 - **Control containers:** start, stop, restart, remove, live logs and details, plus Docker disk clean-up.
@@ -41,18 +41,18 @@ gate ──► /var/run/docker.sock   containers, logs, stats, exec nginx -t
 
 ## Install
 
-Needs Docker with the Compose plugin, ports 80 and 443 open, and DNS A records pointing at the server. No git clone: everything ships inside the image `ghcr.io/magdyelsayyad/server-gate` (linux/amd64 and linux/arm64).
+Needs Docker with the Compose plugin, ports 80 and 443 open, and DNS A records pointing at the server. No git clone: everything ships inside the image `ghcr.io/magdyelsayyad/mg-server-gate` (linux/amd64 and linux/arm64).
 
 ```bash
-sudo mkdir -p /opt/server-gate
+sudo mkdir -p /opt/mg-server-gate
 sudo docker run --rm -it \
   -v /var/run/docker.sock:/var/run/docker.sock \
-  -v /opt/server-gate:/out \
-  ghcr.io/magdyelsayyad/server-gate setup -bundled
-cd /opt/server-gate && sudo docker compose up -d
+  -v /opt/mg-server-gate:/out \
+  ghcr.io/magdyelsayyad/mg-server-gate setup -bundled
+cd /opt/mg-server-gate && sudo docker compose up -d
 ```
 
-`setup` writes `docker-compose.yml`, `nginx.conf`, `.env` and the `state/` folder, and asks for the admin password (press Enter to generate one). `-bundled` makes the gate run its own nginx (`gate-nginx`) on ports 80 and 443. See "Standalone install" below for every step. For a non-interactive install, pass the password with `-e GATE_ADMIN_PASSWORD=...` (leave out `-it`). Running `setup` again never touches `.env`, and only replaces the other files with `-force`.
+`setup` writes `docker-compose.yml`, `nginx.conf`, `.env` and the `state/` folder, and asks for the admin password (press Enter to generate one). `-bundled` makes the gate run its own nginx (`mg-gate-nginx`) on ports 80 and 443. See "Standalone install" below for every step. For a non-interactive install, pass the password with `-e GATE_ADMIN_PASSWORD=...` (leave out `-it`). Running `setup` again never touches `.env`, and only replaces the other files with `-force`.
 
 Then from your own computer:
 
@@ -68,19 +68,19 @@ Add `-port <n>` to `setup` to open the gate at `http://<server-ip>:<n>` from any
 ```bash
 sudo docker run --rm -it \
   -v /var/run/docker.sock:/var/run/docker.sock \
-  -v /opt/server-gate:/out \
-  ghcr.io/magdyelsayyad/server-gate setup -bundled -port 8080
-cd /opt/server-gate && sudo docker compose up -d
+  -v /opt/mg-server-gate:/out \
+  ghcr.io/magdyelsayyad/mg-server-gate setup -bundled -port 8080
+cd /opt/mg-server-gate && sudo docker compose up -d
 # open http://<server-ip>:8080
 ```
 
 This writes `GATE_BIND=0.0.0.0` and `GATE_PORT=8080` into `.env`. Any port works except 80 and 443, which nginx uses. If the port doesn't answer, allow it in your cloud provider's firewall or security group.
 
-To do the same on a gate that's already installed, edit `/opt/server-gate/.env`, set `GATE_BIND=0.0.0.0` and `GATE_PORT=<n>`, then run `sudo docker compose up -d`. Running `setup -port` again doesn't change an existing `.env`.
+To do the same on a gate that's already installed, edit `/opt/mg-server-gate/.env`, set `GATE_BIND=0.0.0.0` and `GATE_PORT=<n>`, then run `sudo docker compose up -d`. Running `setup -port` again doesn't change an existing `.env`.
 
 **The page is then open to the whole internet over plain HTTP, and anyone who signs in is root on the server.** Your password crosses the network unencrypted. As soon as you're in, add your IP under **Settings → Who can open the gate**, and give the gate an HTTPS domain (see "Give the gate its own address"). After that, set `GATE_BIND=127.0.0.1` again so the plain-HTTP port is closed.
 
-**Update:** `cd /opt/server-gate && sudo docker compose pull && sudo docker compose up -d`. To stay on one version, set `GATE_IMAGE` in `.env` to a `:sha-<commit>` or `:<version>` tag.
+**Update:** `cd /opt/mg-server-gate && sudo docker compose pull && sudo docker compose up -d`. To stay on one version, set `GATE_IMAGE` in `.env` to a `:sha-<commit>` or `:<version>` tag.
 
 ### Build on the server instead (no registry)
 
@@ -89,29 +89,41 @@ To skip GHCR and GitHub Actions, build the image on the server itself:
 ```bash
 git clone https://github.com/MagdyElsayyad/server-manager-tool.git ~/server-gate-src
 cd ~/server-gate-src
-sudo docker build --build-arg VERSION=$(git rev-parse --short HEAD) -t server-gate:local .
+sudo docker build --build-arg VERSION=$(git rev-parse --short HEAD) -t mg-server-gate:local .
 
-sudo mkdir -p /opt/server-gate
+sudo mkdir -p /opt/mg-server-gate
 sudo docker run --rm -it \
   -v /var/run/docker.sock:/var/run/docker.sock \
-  -v /opt/server-gate:/out \
-  server-gate:local setup -bundled -image server-gate:local
-cd /opt/server-gate && sudo docker compose up -d
+  -v /opt/mg-server-gate:/out \
+  mg-server-gate:local setup -bundled -image mg-server-gate:local
+cd /opt/mg-server-gate && sudo docker compose up -d
 ```
 
-`setup -image` writes `GATE_IMAGE=server-gate:local` into `.env`, so compose uses the local image and only pulls `nginx`.
+`setup -image` writes `GATE_IMAGE=mg-server-gate:local` into `.env`, so compose uses the local image and only pulls `nginx`.
 
-**Update:** pull the source and rebuild, then recreate the gate. Don't run `docker compose pull`, because `server-gate:local` exists in no registry.
+**Update:** pull the source and rebuild, then recreate the gate. Don't run `docker compose pull`, because `mg-server-gate:local` exists in no registry.
 
 ```bash
 cd ~/server-gate-src && git pull
-sudo docker build --build-arg VERSION=$(git rev-parse --short HEAD) -t server-gate:local .
-cd /opt/server-gate && sudo docker compose up -d
+sudo docker build --build-arg VERSION=$(git rev-parse --short HEAD) -t mg-server-gate:local .
+cd /opt/mg-server-gate && sudo docker compose up -d
 ```
 
 ### Push an image to GHCR by hand (no GitHub Actions)
 
-Build on your own computer and push to `ghcr.io/magdyelsayyad/server-gate`. Servers then install and update with the normal commands above.
+On Windows the scripts in `scripts/` do step 2 below for you, for both packages (step 1, the token, and step 3, making a new package public, stay manual). They check the tree is committed, set up a multi-platform builder, sign in (from `GHCR_TOKEN`, an existing `docker login`, or a hidden prompt), then build and push `:latest` and `:sha-<commit>`:
+
+```powershell
+.\scripts\publish.ps1                    # core and agent
+.\scripts\publish-core.ps1               # only mg-server-gate
+.\scripts\publish-agent.ps1              # only mg-server-gate-agent
+.\scripts\publish.ps1 -Version 1.2.0     # also tag :1.2.0
+.\scripts\publish.ps1 -DryRun            # print the commands only
+```
+
+Other options: `-NoPush` (build only), `-NoLatest`, `-AllowDirty`, `-Platforms`. If PowerShell refuses to run scripts, run `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` once. To do it by hand instead:
+
+Build on your own computer and push to `ghcr.io/magdyelsayyad/mg-server-gate`. Servers then install and update with the normal commands above.
 
 **1. Create a token.** GHCR accepts only classic personal access tokens:
 
@@ -128,8 +140,15 @@ echo '<your-token>' | docker login ghcr.io -u magdyelsayyad --password-stdin
 
 docker buildx build --platform linux/amd64,linux/arm64 \
   --build-arg VERSION=$(git rev-parse --short HEAD) \
-  -t ghcr.io/magdyelsayyad/server-gate:latest \
-  -t ghcr.io/magdyelsayyad/server-gate:sha-$(git rev-parse --short HEAD) \
+  -t ghcr.io/magdyelsayyad/mg-server-gate:latest \
+  -t ghcr.io/magdyelsayyad/mg-server-gate:sha-$(git rev-parse --short HEAD) \
+  --push .
+
+# the agent: same command with --target agent
+docker buildx build --platform linux/amd64,linux/arm64 --target agent \
+  --build-arg VERSION=$(git rev-parse --short HEAD) \
+  -t ghcr.io/magdyelsayyad/mg-server-gate-agent:latest \
+  -t ghcr.io/magdyelsayyad/mg-server-gate-agent:sha-$(git rev-parse --short HEAD) \
   --push .
 ```
 
@@ -141,8 +160,15 @@ On Windows PowerShell, `\` doesn't continue a line, so use this instead. It brea
 $sha = git rev-parse --short HEAD
 docker buildx build --platform linux/amd64,linux/arm64 `
   --build-arg VERSION=$sha `
-  -t ghcr.io/magdyelsayyad/server-gate:latest `
-  -t ghcr.io/magdyelsayyad/server-gate:sha-$sha `
+  -t ghcr.io/magdyelsayyad/mg-server-gate:latest `
+  -t ghcr.io/magdyelsayyad/mg-server-gate:sha-$sha `
+  --push .
+
+# the agent: same command with --target agent
+docker buildx build --platform linux/amd64,linux/arm64 --target agent `
+  --build-arg VERSION=$sha `
+  -t ghcr.io/magdyelsayyad/mg-server-gate-agent:latest `
+  -t ghcr.io/magdyelsayyad/mg-server-gate-agent:sha-$sha `
   --push .
 ```
 
@@ -150,11 +176,11 @@ If buildx says multi-platform builds aren't supported, create a builder once wit
 
 **3. Make the package public.** GitHub makes a package pushed by hand private, so servers can't pull it and `setup` fails with `error from registry: unauthorized`. You only need to do this once:
 
-1. Open https://github.com/magdyelsayyad?tab=packages and click **server-gate**.
+1. Open https://github.com/magdyelsayyad?tab=packages and click **mg-server-gate** (and later **mg-server-gate-agent**).
 2. Click **Package settings** at the bottom of the right sidebar.
 3. Under **Danger Zone**, click **Change visibility**, choose **Public**, type the package name to confirm, and click **I understand the consequences, change package visibility**.
 
-Check it from any machine that isn't signed in to GHCR: `docker pull ghcr.io/magdyelsayyad/server-gate:latest` should now work.
+Check it from any machine that isn't signed in to GHCR: `docker pull ghcr.io/magdyelsayyad/mg-server-gate:latest` should now work.
 
 To keep the package private instead, sign in on each server before running `setup` or `docker compose pull`. Use a separate classic token with only `read:packages` ticked, not your push token:
 
@@ -164,7 +190,7 @@ echo '<read-token>' | sudo docker login ghcr.io -u magdyelsayyad --password-stdi
 
 ## Standalone install
 
-On a fresh server with nothing on ports 80 and 443, the gate runs its own nginx (`gate-nginx`) next to itself. These are the full steps, starting from an empty Ubuntu or Debian server.
+On a fresh server with nothing on ports 80 and 443, the gate runs its own nginx (`mg-gate-nginx`) next to itself. These are the full steps, starting from an empty Ubuntu or Debian server.
 
 **1. Install Docker** (skip this if `docker compose version` already works):
 
@@ -185,23 +211,23 @@ Until the gate has its own domain, you reach it either through an SSH tunnel (th
 **4. Write the files**, forcing the bundled nginx:
 
 ```bash
-sudo mkdir -p /opt/server-gate
+sudo mkdir -p /opt/mg-server-gate
 sudo docker run --rm -it \
   -v /var/run/docker.sock:/var/run/docker.sock \
-  -v /opt/server-gate:/out \
-  ghcr.io/magdyelsayyad/server-gate setup -bundled
+  -v /opt/mg-server-gate:/out \
+  ghcr.io/magdyelsayyad/mg-server-gate setup -bundled
 ```
 
-Type an admin password of at least 12 characters, or press Enter to have one generated. A generated password is printed once and saved in `/opt/server-gate/.env`. If you built the image on the server, end the command with `server-gate:local setup -bundled -image server-gate:local` instead. To open the gate directly in a browser without an SSH tunnel, add `-port 8080` (or any port other than 80 and 443) to the end of the command.
+Type an admin password of at least 12 characters, or press Enter to have one generated. A generated password is printed once and saved in `/opt/mg-server-gate/.env`. If you built the image on the server, end the command with `mg-server-gate:local setup -bundled -image mg-server-gate:local` instead. To open the gate directly in a browser without an SSH tunnel, add `-port 8080` (or any port other than 80 and 443) to the end of the command.
 
 **5. Start the gate and its nginx:**
 
 ```bash
-cd /opt/server-gate && sudo docker compose up -d
+cd /opt/mg-server-gate && sudo docker compose up -d
 sudo docker compose ps
 ```
 
-You should see two containers, `server-gate` and `gate-nginx`. After about 30 seconds, `server-gate` shows as `healthy`.
+You should see two containers, `mg-server-gate` and `mg-gate-nginx`. After about 30 seconds, `mg-server-gate` shows as `healthy`.
 
 **6. Sign in.** If you used `-port 8080`, open `http://<server-ip>:8080`. Otherwise, open a tunnel from your own computer:
 
@@ -218,14 +244,94 @@ If `docker compose up` reports that port 80 or 443 is already allocated, somethi
 Once you can sign in (through the SSH tunnel or the direct port):
 
 1. In **Settings → Who can open the gate**, click **Add my IP** and save. The gate refuses a list that would lock you out.
-2. In **Domains**, add `panel.example.com` → container `server-gate`, port `7070`, with HTTPS on. Use `7070` even if you chose another port with `-port`: that's the port inside the container. For a second lock at the nginx level, also put your IPs under "Only allow these IPs".
+2. In **Domains**, add `panel.example.com` → container `mg-server-gate`, port `7070`, with HTTPS on. Use `7070` even if you chose another port with `-port`: that's the port inside the container. For a second lock at the nginx level, also put your IPs under "Only allow these IPs".
 3. Open `https://panel.example.com`.
 
 If `panel.example.com` is on Cloudflare, set its record to **DNS only** (grey cloud). See "Domains behind Cloudflare" below.
 
+## Add more servers (agents)
+
+One gate, the **core**, can control any number of other servers. Each of them runs **mg-server-gate-agent**, a small container with no UI and no sign-in. From the core you get everything you have on its own server: metrics, containers, logs, Docker clean-up, nginx, domains with Let's Encrypt, and alerts. Switch between servers with the **Server** menu at the top of the sidebar. The **Servers** page lists them all with CPU, memory, disk and online state.
+
+```
+your browser ──► core (mg-server-gate) ──mutual TLS──► agent :<port>  (server 2)
+                                        └─mutual TLS──► agent :<port>  (server 3)
+```
+
+The core connects to the agent, never the other way round. The agent's port answers only the core:
+
+1. **Address allowlist.** The agent closes every connection that doesn't come from the addresses you give at install (`-allow`), before reading a single byte.
+2. **Mutual TLS with pinned certificates.** The token carries the fingerprint of the core's certificate, so the agent accepts no other client. The core pins the agent's certificate the first time they talk. It accepts that certificate only after the agent proves it holds the token's secret for that exact certificate.
+3. **Token.** It's made in the core, one per server. A new token cuts off the old one at once.
+
+**1. In the core,** open **Servers → Add server**. Enter a name, the new server's IP or domain (where the core will connect), and a port for the agent, for example `7443`. Any port works except 80 and 443. You get a token and an install command.
+
+**2. Check the `-allow` address in that command.** It must be the core's **public IP: the address the core connects from**. The command is pre-filled with the address you opened the panel on. If that was a domain behind Cloudflare's proxy (orange cloud), or an SSH tunnel, replace it with the core server's real public IP. Several entries are comma separated. A domain works too: the agent looks it up again every 5 minutes.
+
+**3. On the new server,** with Docker installed, run the command. It looks like this:
+
+```bash
+sudo mkdir -p /opt/mg-server-gate-agent
+sudo docker run --rm -it \
+  -v /var/run/docker.sock:/var/run/docker.sock \
+  -v /opt/mg-server-gate-agent:/out \
+  ghcr.io/magdyelsayyad/mg-server-gate-agent setup \
+  -token 'sga1.…' \
+  -port 7443 \
+  -allow '203.0.113.10'
+cd /opt/mg-server-gate-agent && sudo docker compose up -d
+```
+
+**4. Open the port in the cloud firewall or security group for the core's IP only.** Docker-published ports skip `ufw`, so the agent's allowlist always applies, but a firewall rule is a good second lock. If the server will host websites, open 80 and 443 to everyone, as for the core.
+
+Within about 15 seconds the server shows as **Online** in the core. If it doesn't, the Servers page shows why. Common causes: nothing listening on the port, a firewall dropping the core, or the agent closing the connection because `GATE_AGENT_ALLOW` doesn't match the core's outgoing IP.
+
+`setup` options:
+
+| Option | Meaning |
+|---|---|
+| `-token` | The token from the core (required). |
+| `-port` | Host port the core connects to (required, not 80 or 443). |
+| `-allow` | The core's IP, CIDR or domain, comma separated (required). |
+| `-bind` | Host address to publish the port on. Default `0.0.0.0`; give a private IP if the core reaches this server over a private network (VPC, WireGuard). |
+| `-bundled` / `-nginx <name>` | Same as for the core: run the agent's own nginx (`mg-agent-nginx`) on 80/443, or drive an nginx container you already run. Without either, setup picks the container on port 80 if there is one. |
+| `-image`, `-force`, `-dir` | Same as for the core. |
+
+**Agent settings** (`/opt/mg-server-gate-agent/.env`, apply with `sudo docker compose up -d`):
+
+| Variable | Meaning |
+|---|---|
+| `GATE_AGENT_TOKEN` | The token from the core. Paste a new one here after **New token** in the core. |
+| `GATE_AGENT_ALLOW` | The only addresses allowed to connect: the core's IPs, CIDRs or domains. |
+| `GATE_AGENT_BIND` / `GATE_AGENT_PORT` | Where the control port is published on the host. |
+| `GATE_IMAGE`, `COMPOSE_PROFILES`, `GATE_NGINX_CONTAINER`, `GATE_ACME_*`, `GATE_SAMPLE_INTERVAL`, `GATE_HTTP_PORT`, `GATE_HTTPS_PORT` | Same meaning as for the core. |
+
+**Update an agent:** `cd /opt/mg-server-gate-agent && sudo docker compose pull && sudo docker compose up -d`. Keep the core and its agents on the same version: the Servers page flags an agent whose version differs.
+
+**Move an agent to another core, or replace a lost token:** in the core, click **New token** (or add the server again on a new core), then set `GATE_AGENT_TOKEN` in the agent's `.env` to the new token and run `sudo docker compose up -d`.
+
+**If the core's `state/` folder is lost,** it gets a new certificate, and every agent refuses it. Add each server again and give each agent its new token. Back up `/opt/mg-server-gate/state/data/state.json` to avoid that.
+
+**Remove a server:** click **Remove** in the core, then on that server run `cd /opt/mg-server-gate-agent && sudo docker compose down`.
+
+## Moving from "Server Gate" to "MG Server Gate"
+
+The images, containers, compose projects and Docker networks now carry the `mg-` prefix: `ghcr.io/magdyelsayyad/mg-server-gate`, container `mg-server-gate`, nginx `mg-gate-nginx`. The settings in `.env` keep their names, and `state/` is reused as is. To move an existing install:
+
+```bash
+cd /opt/server-gate
+sudo sed -i 's#^GATE_IMAGE=.*#GATE_IMAGE=ghcr.io/magdyelsayyad/mg-server-gate:latest#' .env
+sudo docker compose down
+sudo docker run --rm -it -v /var/run/docker.sock:/var/run/docker.sock -v "$PWD:/out" \
+  ghcr.io/magdyelsayyad/mg-server-gate setup -force
+sudo docker compose up -d
+```
+
+`setup -force` rewrites `docker-compose.yml` and `nginx.conf` and leaves `.env` alone. If `.env` says `GATE_NGINX_CONTAINER=gate-nginx`, the bundled nginx keeps that name, which works. Change it to `mg-gate-nginx` to match the new names. You can also keep the folder `/opt/server-gate`, or move it to `/opt/mg-server-gate` while the stack is down.
+
 ## Security
 
-The gate holds the Docker socket, so **anyone who can sign in is effectively root on the server.** It is built around that:
+The gate holds the Docker socket, so **anyone who can sign in is effectively root on the server.** With agents, that means root on every linked server too, so the core's password and allowlist protect them all. It is built around that:
 
 - Sign-in is a username and password, set in `.env` (`GATE_ADMIN_USER`, `GATE_ADMIN_PASSWORD`, at least 12 characters). The gate stores only a bcrypt hash and re-applies `.env` at every start. Use a long random password: with no second factor, the password and the IP allowlist are the only locks. Keep `.env` readable only by root (`setup` creates it with mode 600).
 - An IP allowlist (from `GATE_ALLOWED_IPS` plus the list in Settings) is checked before anything else. Only `/healthz` and the ACME challenge path are open to everyone.
@@ -245,9 +351,9 @@ Allowlist lockout: set `GATE_ALLOWED_IPS=<your ip>` in `.env` and run `docker co
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `GATE_IMAGE` | `ghcr.io/magdyelsayyad/server-gate:latest` | Image to run; pin a tag to stop updates. |
+| `GATE_IMAGE` | `ghcr.io/magdyelsayyad/mg-server-gate:latest` | Image to run; pin a tag to stop updates. |
 | `COMPOSE_PROFILES` | `bundled` | `bundled` starts the gate's nginx. Leave it as is. |
-| `GATE_NGINX_CONTAINER` | `gate-nginx` | The nginx container the gate controls. Leave it as is. |
+| `GATE_NGINX_CONTAINER` | `mg-gate-nginx` | The nginx container the gate controls. Leave it as is. |
 | `GATE_NGINX_CERT_DIR` | `/etc/nginx/gate-certs` | Where nginx sees the gate's certificates. Leave it as is. |
 | `GATE_ADMIN_USER` | `admin` | Admin username. |
 | `GATE_ADMIN_PASSWORD` | required | Admin password, at least 12 characters. Wrap it in single quotes if it contains `$` or spaces. |
@@ -271,7 +377,7 @@ Also, don't give it the same number as `GATE_PORT` (for example both 8080), or `
 
 Change these ports only when something else in front of the server handles ports 80 and 443 and forwards traffic to the new port. Examples are another reverse proxy, a load balancer, or Cloudflare with its own certificates. In that case, turn HTTPS off on the gate's domains, because the front proxy handles certificates.
 
-If you only wanted to free port 80 from another service, stop that service instead and keep 80 and 443 (see "port already allocated" under "Standalone install"). After editing either port, run `sudo docker compose up -d` in `/opt/server-gate`.
+If you only wanted to free port 80 from another service, stop that service instead and keep 80 and 443 (see "port already allocated" under "Standalone install"). After editing either port, run `sudo docker compose up -d` in `/opt/mg-server-gate`.
 
 ## Domain targets
 
@@ -302,31 +408,40 @@ Domains whose Cloudflare record is **DNS only** (grey cloud) need nothing extra.
 
 ```bash
 # Build and vet without a local Go install
-docker run --rm -v "$PWD:/src" -w /src golang:1.26-alpine sh -c 'go vet ./... && go build ./cmd/gate'
+docker run --rm -v "$PWD:/src" -w /src golang:1.26-alpine sh -c 'go vet ./... && go test ./... && go build ./cmd/gate ./cmd/agent'
 
 # Try a local build the way a server installs it
-docker build -t server-gate:dev .
+docker build -t mg-server-gate:dev .
 mkdir -p /tmp/sg && docker run --rm -it -v /var/run/docker.sock:/var/run/docker.sock -v /tmp/sg:/out \
-  server-gate:dev setup -image server-gate:dev
+  mg-server-gate:dev setup -image mg-server-gate:dev
 cd /tmp/sg && docker compose up -d --pull never
+
+# The agent image (the core's Servers page gives the token)
+docker build --target agent -t mg-server-gate-agent:dev .
 ```
 
-Publishing: `.github/workflows/image.yml` builds amd64 and arm64 images and pushes them to GHCR on every push to `master` (`:latest`, `:sha-<commit>`; changes to Markdown files alone are skipped), and on tags like `v1.2.3` (`:1.2.3`).
+Publishing: `.github/workflows/image.yml` builds amd64 and arm64 images of the core (`mg-server-gate`) and the agent (`mg-server-gate-agent`) and pushes them to GHCR on every push to `master` (`:latest`, `:sha-<commit>`; changes to Markdown files alone are skipped), and on tags like `v1.2.3` (`:1.2.3`).
 
 Layout:
 
-- `cmd/gate`: entry point and `setup`
-- `deploy`: the compose file, nginx.conf and .env template that `setup` writes (embedded in the binary)
+- `cmd/gate`: the core: entry point and `setup`
+- `cmd/agent`: mg-server-gate-agent: entry point and `setup`
+- `deploy`: the compose files, nginx.conf and .env templates that `setup` writes (embedded in the binaries; the agent's are in `deploy/agent`)
+- `internal/node`: the API for one server (containers, domains, nginx, alerts), served by the core for itself and by agents
+- `internal/fleet`: the core's side of agents: pairing, pinned mutual-TLS connections, status polling and the proxy
+- `internal/agent`: the agent's side: the address allowlist and the mutual-TLS control server
+- `internal/link`: the token, self-signed certificates and the pairing proof both sides share
 - `internal/docker`: minimal Engine API client
 - `internal/metrics`: `/proc` reader and the history ring buffers
 - `internal/nginx`: vhost templates, apply/test/rollback
 - `internal/certs`: ACME (HTTP-01) issuance and renewal
 - `internal/alerts`: rules, webhook and email
-- `internal/server`: HTTP API and auth
+- `internal/server`: the core's HTTP API, sign-in, and `/api/s/<server>/…` routing
 - `web/static`: the UI (plain ES modules, no build step), embedded in the binary
 
 ## Known limits
 
+- The core connects to each agent, so every agent must be reachable from the core on its port (public IP with the allowlist, or a private network with `-bind`).
 - One admin account, password only (no two-factor).
 - No wildcard certificates, because those need a DNS challenge.
 - Compose stacks are shown and their containers controlled, but compose files are not edited from the gate.

@@ -1,7 +1,7 @@
 import { h, icon } from "./dom.js";
 import { createChart } from "./chart.js";
 import {
-  api, ApiError, bytes, rate, pct, duration, ago, daysLeft, toast, fail, busy, confirmDialog, drawer, badge,
+  api, node, nodePath, href, current, ApiError, bytes, rate, pct, duration, ago, daysLeft, toast, fail, busy, confirmDialog, drawer, badge,
   empty, field, check, meter, poll, streamInto,
 } from "./lib.js";
 
@@ -60,7 +60,7 @@ export function overview(root, app) {
   }
 
   async function load() {
-    const o = await api.get("/api/overview");
+    const o = await node.get("/overview");
     const x = o.host;
     app.setHost(x.hostname);
     app.setAlertCount(o.alerts.length);
@@ -75,19 +75,19 @@ export function overview(root, app) {
         c.error ? c.error : c.unhealthy ? `${c.unhealthy} unhealthy · ${c.stopped} stopped` : `${c.stopped} stopped`),
       tile("Domains", String(d.enabled), `of ${d.total} live`, d.certIssues ? `${d.certIssues} need certificate attention` : `${d.https} with HTTPS`),
       tile("Uptime", x.uptime ? duration(x.uptime) : "–", null, x.kernel ? `Kernel ${x.kernel}` : null),
-      tile("Gate itself", bytes(o.gate.rss), "RAM", `${o.gate.version} · up ${duration(o.gate.uptime)}`),
+      tile(current.id === "local" ? "Gate itself" : "Agent itself", bytes(o.gate.rss), "RAM", `${o.gate.version} · up ${duration(o.gate.uptime)}`),
     );
     alertsBox.replaceChildren(o.alerts.length
       ? h("div", { class: "callout critical" }, h("h3", {}, `${o.alerts.length} active alert${o.alerts.length > 1 ? "s" : ""}`),
         o.alerts.map(a => h("p", {}, a.message, h("span", { class: "muted" }, ` · since ${ago(a.since)}`))),
-        h("a", { href: "#/alerts" }, "View alerts"))
+        h("a", { href: href("alerts") }, "View alerts"))
       : "");
   }
 
   async function loadCharts() {
     chartGrid.classList.add("loading");
     try {
-      const m = await api.get("/api/metrics/host?range=" + range);
+      const m = await node.get("/metrics/host?range=" + range);
       const p = m.points, t = p.map(r => r[0]), col = i => p.map(r => r[i + 1]);
       const last = p[p.length - 1];
       charts.cpu.update(t, [col(0)], last ? pct(last[1]) + " now" : "");
@@ -123,7 +123,7 @@ export function containers(root) {
     h("div", { class: "card" }, h("div", { class: "card-head" }, h("h2", {}, "Docker disk"), h("span", { class: "spacer" }), dfBtn), dfBox)));
 
   async function load() {
-    list = await api.get("/api/containers");
+    list = await node.get("/containers");
     render();
   }
 
@@ -150,7 +150,7 @@ export function containers(root) {
     const act = (name, label, cls, fn) => h("button", { class: "ghost icon sm " + (cls || ""), type: "button", title: label, "aria-label": `${label} ${c.name}`, onclick: e => busy(e.currentTarget, fn) }, icon(name));
     const ports = c.ports.filter(p => p.Type === "tcp").map(p => h("span", { class: "chip" }, p.PublicPort ? `${p.PublicPort}→${p.PrivatePort}` : String(p.PrivatePort)));
     return h("tr", {},
-      h("td", {}, h("div", { class: "cell-main" }, c.name, c.self ? h("span", { class: "muted" }, " · this gate") : null, c.nginx ? h("span", { class: "muted" }, " · gate's nginx") : null),
+      h("td", {}, h("div", { class: "cell-main" }, c.name, c.self ? h("span", { class: "muted" }, current.id === "local" ? " · this gate" : " · the agent") : null, c.nginx ? h("span", { class: "muted" }, current.id === "local" ? " · gate's nginx" : " · agent's nginx") : null),
         h("div", { class: "cell-sub" }, c.image)),
       h("td", {}, ctrState(c), h("div", { class: "cell-sub" }, c.status)),
       h("td", { class: "num" }, c.cpu != null ? pct(c.cpu) : "–"),
@@ -161,20 +161,20 @@ export function containers(root) {
         running ? null : act("play", "Start", "", () => action(c, "start")),
         running && !c.self ? act("stop", "Stop", "", () => action(c, "stop")) : null,
         act("restart", "Restart", "", () => action(c, "restart")),
-        act("logs", "Logs", "", () => showLogs(`/api/containers/${encodeURIComponent(c.id)}/logs`, c.name)),
+        act("logs", "Logs", "", () => showLogs(`/containers/${encodeURIComponent(c.id)}/logs`, c.name)),
         act("info", "Details", "", () => details(c)),
         !running && !c.self && !c.nginx ? act("trash", "Remove", "danger", () => remove(c)) : null)));
   }
 
   async function action(c, a) {
     if (a !== "start") {
-      const warn = c.self ? "The gate will restart and this page will reconnect in a few seconds."
+      const warn = c.self ? (current.id === "local" ? "The gate will restart and this page will reconnect in a few seconds." : "The agent will restart: this server is unreachable for a few seconds.")
         : c.domains?.length ? `${c.domains.join(", ")} will be unavailable until it is back.` : null;
       const ok = await confirmDialog({ title: `${a === "stop" ? "Stop" : "Restart"} ${c.name}?`, body: warn, confirm: a === "stop" ? "Stop" : "Restart", danger: a === "stop" });
       if (!ok) return;
     }
     try {
-      await api.post(`/api/containers/${encodeURIComponent(c.id)}/${a}`);
+      await node.post(`/containers/${encodeURIComponent(c.id)}/${a}`);
       toast(`${c.name}: ${a === "start" ? "started" : a === "stop" ? "stopped" : "restarted"}`);
     } catch (e) { fail(e); }
     load();
@@ -182,17 +182,17 @@ export function containers(root) {
 
   async function remove(c) {
     if (!await confirmDialog({ title: `Remove ${c.name}?`, body: "The container is deleted. Its volumes and image are kept. If it belongs to a compose project, `docker compose up` recreates it.", confirm: "Remove", danger: true })) return;
-    try { await api.del(`/api/containers/${encodeURIComponent(c.id)}`); toast(`${c.name} removed`); } catch (e) { fail(e); }
+    try { await node.del(`/containers/${encodeURIComponent(c.id)}`); toast(`${c.name} removed`); } catch (e) { fail(e); }
     load();
   }
 
   async function loadDF() {
     try {
-      const d = await api.get("/api/docker/df");
+      const d = await node.get("/docker/df");
       const prune = (what, label) => h("button", { class: "sm", type: "button", onclick: async e => {
         if (!await confirmDialog({ title: `Clean up ${label}?`, body: what === "images" ? "Removes untagged image layers left over from rebuilds. Tagged images and anything in use are kept." : "Removes build cache not used by a running build. The next build may be slower.", confirm: "Clean up" })) return;
         await busy(e.currentTarget, async () => {
-          try { const r = await api.post("/api/docker/prune", { what }); toast(`Freed ${bytes(r.reclaimed)}`); loadDF(); } catch (err) { fail(err); }
+          try { const r = await node.post("/docker/prune", { what }); toast(`Freed ${bytes(r.reclaimed)}`); loadDF(); } catch (err) { fail(err); }
         });
       } }, "Clean up");
       dfBox.className = "";
@@ -220,7 +220,7 @@ export function showLogs(path, name) {
     ctrl = new AbortController();
     pre.textContent = "";
     const q = `?tail=${tail.value}&follow=${follow.checked ? 1 : 0}&timestamps=${ts.checked ? 1 : 0}`;
-    try { await streamInto(pre, path + q, ctrl.signal); } catch (e) { if (e.name !== "AbortError") pre.textContent = e.message; }
+    try { await streamInto(pre, nodePath(path) + q, ctrl.signal); } catch (e) { if (e.name !== "AbortError") pre.textContent = e.message; }
   };
   [tail, follow, ts].forEach(x => x.addEventListener("change", start));
   d.onClose(() => ctrl?.abort());
@@ -236,7 +236,7 @@ async function details(c) {
   const d = drawer(c.name, h("div", { class: "row" }, ctrState(c), h("span", { class: "muted" }, c.image)), info,
     h("div", { class: "row" }, h("span", { class: "muted small" }, "History"), seg), h("div", { class: "card" }, cpu.el), h("div", { class: "card" }, mem.el));
   async function loadCharts() {
-    const m = await api.get(`/api/metrics/container/${encodeURIComponent(c.name)}?range=${range}`);
+    const m = await node.get(`/metrics/container/${encodeURIComponent(c.name)}?range=${range}`);
     const t = m.points.map(r => r[0]);
     const last = m.points[m.points.length - 1];
     cpu.update(t, [m.points.map(r => r[1])], last ? pct(last[1]) + " now" : "");
@@ -245,7 +245,7 @@ async function details(c) {
   const stop = poll(loadCharts, 30000);
   d.onClose(() => { stop(); cpu.destroy(); mem.destroy(); });
   try {
-    const x = await api.get(`/api/containers/${encodeURIComponent(c.id)}`);
+    const x = await node.get(`/containers/${encodeURIComponent(c.id)}`);
     const kv = (k, v) => h("tr", {}, h("th", {}, k), h("td", {}, v || h("span", { class: "muted" }, "–")));
     info.className = "table-wrap";
     info.replaceChildren(h("table", {}, h("tbody", {},
@@ -290,7 +290,7 @@ export function domains(root) {
     banner, body));
 
   async function load() {
-    data = await api.get("/api/domains");
+    data = await node.get("/domains");
     banner.replaceChildren(data.acmeStaging ? h("div", { class: "callout warning" }, h("p", {}, "Certificates come from Let's Encrypt staging. Browsers will not trust them. Remove GATE_ACME_DIRECTORY to use production.")) : "");
     render();
     return data.domains.some(d => d.cert?.state === "pending");
@@ -327,7 +327,7 @@ export function domains(root) {
 
   async function probe(d) {
     try {
-      const res = await api.post(`/api/domains/${d.id}/probe`);
+      const res = await node.post(`/domains/${d.id}/probe`);
       const bad = res.filter(r => !r.ok);
       if (!bad.length) toast(`${res.map(r => r.name).join(", ")} reach this server`);
       else bad.forEach(r => toast(r.error, "error"));
@@ -335,13 +335,13 @@ export function domains(root) {
   }
 
   async function issue(d) {
-    try { await api.post(`/api/domains/${d.id}/cert`, {}); toast(`Requesting a certificate for ${d.names[0]}…`); } catch (e) { fail(e); }
+    try { await node.post(`/domains/${d.id}/cert`, {}); toast(`Requesting a certificate for ${d.names[0]}…`); } catch (e) { fail(e); }
     refresh();
   }
 
   async function del(d) {
     if (!await confirmDialog({ title: `Delete ${d.names[0]}?`, body: "nginx stops serving these names and the certificate is deleted. The container is not touched.", confirm: "Delete domain", danger: true })) return;
-    try { await api.del(`/api/domains/${d.id}`); toast(`${d.names[0]} deleted`); } catch (e) { fail(e); }
+    try { await node.del(`/domains/${d.id}`); toast(`${d.names[0]} deleted`); } catch (e) { fail(e); }
     load();
   }
 
@@ -394,7 +394,7 @@ async function editDomain(d, done) {
   force.disabled = !https.checked;
 
   let targets = [];
-  api.get("/api/targets").then(list => {
+  node.get("/targets").then(list => {
     targets = list;
     ctrSel.replaceChildren(h("option", { value: "" }, "Choose a container"),
       ...list.map(t => h("option", { value: t.name }, `${t.name}${t.state !== "running" ? ` (${t.state})` : ""}${t.ports.length ? " · " + t.ports.join(", ") : ""}`)));
@@ -415,7 +415,7 @@ async function editDomain(d, done) {
       const list = names.value.split(/[\s,]+/).filter(Boolean);
       if (!list.length) return conflictBox.replaceChildren();
       try {
-        const r = await api.post("/api/domains/conflicts", { names: list });
+        const r = await node.post("/domains/conflicts", { names: list });
         conflictBox.replaceChildren(r.conflicts.length ? h("div", { class: "callout warning" },
           h("p", {}, "Another nginx config already serves these names. nginx will use whichever it loads first, so remove the old one or expect warnings:"),
           r.conflicts.map(c => h("p", { class: "mono small" }, c))) : "");
@@ -457,8 +457,8 @@ async function editDomain(d, done) {
     };
     await busy(save, async () => {
       try {
-        if (isNew) await api.post("/api/domains", payload);
-        else await api.put(`/api/domains/${d.id}`, payload);
+        if (isNew) await node.post("/domains", payload);
+        else await node.put(`/domains/${d.id}`, payload);
         toast(payload.https && payload.enabled ? `${payload.names[0]} is live. Requesting its certificate…` : `${payload.names[0]} saved`);
         dr.close();
         done();
@@ -494,16 +494,16 @@ export function nginx(root) {
 
   const testBtn = h("button", { type: "button", onclick: e => busy(e.currentTarget, async () => {
     try {
-      const r = await api.post("/api/nginx/test");
+      const r = await node.post("/nginx/test");
       output.hidden = false; output.textContent = r.output;
       toast(r.ok ? "Configuration is valid" : "nginx found problems", r.ok ? "ok" : "error");
     } catch (ex) { fail(ex); }
   }) }, "Test config");
   const reloadBtn = h("button", { class: "primary", type: "button", onclick: e => busy(e.currentTarget, async () => {
-    try { await api.post("/api/nginx/reload"); toast("Gate vhosts rewritten and nginx reloaded"); load(); } catch (ex) { fail(ex); if (ex.body?.output) { output.hidden = false; output.textContent = ex.body.output; } }
+    try { await node.post("/nginx/reload"); toast("Gate vhosts rewritten and nginx reloaded"); load(); } catch (ex) { fail(ex); if (ex.body?.output) { output.hidden = false; output.textContent = ex.body.output; } }
   }) }, "Re-apply and reload");
   const loadCfg = h("button", { type: "button", onclick: e => busy(e.currentTarget, async () => {
-    try { cfgText = await api.text("/api/nginx/config"); renderCfg(); } catch (ex) { fail(ex); }
+    try { cfgText = await node.text("/nginx/config"); renderCfg(); } catch (ex) { fail(ex); }
   }) }, "Load full config");
 
   root.append(h("div", { class: "page" },
@@ -511,12 +511,12 @@ export function nginx(root) {
     h("div", { class: "card" }, status, output),
     h("div", { class: "card" }, h("div", { class: "card-head" }, h("h2", {}, "Effective configuration"), h("span", { class: "sub" }, "nginx -T"), h("span", { class: "spacer" }), cfgSearch, loadCfg), cfgPre),
     h("div", { class: "card" }, h("div", { class: "card-head" }, h("h2", {}, "Logs"), h("span", { class: "spacer" }),
-      h("button", { type: "button", onclick: () => showLogs("/api/nginx/logs", "nginx") }, icon("logs"), "Open nginx logs")),
+      h("button", { type: "button", onclick: () => showLogs("/nginx/logs", "nginx") }, icon("logs"), "Open nginx logs")),
       h("p", { class: "muted" }, "Access and error logs as nginx writes them to the container's output."))));
   cfgPre.textContent = "Load the configuration to see every file nginx uses, including your own vhosts.";
 
   async function load() {
-    const s = await api.get("/api/nginx/status");
+    const s = await node.get("/nginx/status");
     const kv = (k, v) => h("tr", {}, h("th", {}, k), h("td", {}, v));
     status.className = "stack";
     status.replaceChildren(...[
@@ -548,7 +548,7 @@ export function alerts(root, app) {
 
   let built = false;
   async function load() {
-    const a = await api.get("/api/alerts");
+    const a = await node.get("/alerts");
     app.setAlertCount(a.firing.length);
     firingBox.replaceChildren(a.firing.length
       ? h("div", { class: "card" }, h("div", { class: "card-head" }, h("h2", {}, "Active now")),
@@ -576,7 +576,7 @@ export function alerts(root, app) {
     };
     const save = h("button", { class: "primary", type: "submit" }, "Save alert settings");
     const test = h("button", { type: "button", onclick: e => busy(e.currentTarget, async () => {
-      try { await api.post("/api/alerts/test"); toast("Test alert sent"); } catch (ex) { fail(ex); }
+      try { await node.post("/alerts/test"); toast("Test alert sent"); } catch (ex) { fail(ex); }
     }) }, "Send test alert");
     const form = h("form", { class: "form" },
       h("div", { class: "card-head" }, h("h2", {}, "When to alert")),
@@ -595,7 +595,7 @@ export function alerts(root, app) {
       const body = {};
       for (const [k, el] of Object.entries(f)) body[k] = el.type === "checkbox" ? el.checked : el.type === "number" ? Number(el.value) : el.value.trim();
       await busy(save, async () => {
-        try { await api.put("/api/alerts/settings", body); toast("Alert settings saved"); f.smtpPass.value = ""; } catch (ex) { fail(ex); }
+        try { await node.put("/alerts/settings", body); toast("Alert settings saved"); f.smtpPass.value = ""; } catch (ex) { fail(ex); }
       });
     });
     formBox.replaceChildren(form);

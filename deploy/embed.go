@@ -12,3 +12,11 @@ var NginxConf []byte
 
 //go:embed env.tmpl
 var EnvTemplate string
+
+// The agent's files, written by `mg-server-gate-agent setup`. nginx.conf is shared.
+
+//go:embed agent/docker-compose.yml
+var AgentCompose []byte
+
+//go:embed agent/env.tmpl
+var AgentEnvTemplate string

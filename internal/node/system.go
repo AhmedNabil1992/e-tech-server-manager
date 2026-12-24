@@ -1,0 +1,173 @@
+package node
+
+import (
+	"context"
+	"net/http"
+	"runtime"
+	"strings"
+	"time"
+
+	"servergate/internal/alerts"
+	"servergate/internal/httpx"
+	"servergate/internal/metrics"
+	"servergate/internal/store"
+)
+
+func (s *Node) getOverview(w http.ResponseWriter, r *http.Request) {
+	list, _, listErr := s.col.Containers()
+	var running, stopped, unhealthy int
+	for _, c := range list {
+		switch {
+		case c.State == "running" && strings.Contains(c.Status, "(unhealthy)"):
+			unhealthy++
+			running++
+		case c.State == "running":
+			running++
+		default:
+			stopped++
+		}
+	}
+	snap := s.st.Snapshot()
+	var enabled, https, certIssues int
+	for _, d := range snap.Domains {
+		if d.Enabled {
+			enabled++
+		}
+		if d.HTTPS {
+			https++
+			if d.Enabled && (d.Cert.State == "error" ||
+				(!d.Cert.NotAfter.IsZero() && time.Until(d.Cert.NotAfter) < 14*24*time.Hour)) {
+				certIssues++
+			}
+		}
+	}
+	ctrErr := ""
+	if listErr != nil {
+		ctrErr = listErr.Error()
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{
+		"host": s.col.Latest(),
+		"gate": map[string]any{"version": s.version, "rss": metrics.SelfRSS(), "uptime": time.Since(s.started).Seconds(),
+			"goroutines": runtime.NumGoroutine(), "nginx": s.cfg.NginxContainer},
+		"containers": map[string]any{"total": len(list), "running": running, "stopped": stopped, "unhealthy": unhealthy, "error": ctrErr},
+		"domains":    map[string]any{"total": len(snap.Domains), "enabled": enabled, "https": https, "certIssues": certIssues},
+		"alerts":     s.al.Firing(),
+	})
+}
+
+func (s *Node) getHostMetrics(w http.ResponseWriter, r *http.Request) {
+	d := parseRange(r, time.Hour, 7*24*time.Hour)
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"fields": metrics.HostFields, "points": nonNil(s.col.HostHistory(d))})
+}
+
+// ---- nginx ------------------------------------------------------------------
+
+func (s *Node) getNginxStatus(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	defer cancel()
+	httpx.WriteJSON(w, http.StatusOK, s.ng.Status(ctx))
+}
+
+func (s *Node) postNginxTest(w http.ResponseWriter, r *http.Request) {
+	ok, out, err := s.ng.Test(r.Context())
+	if err != nil {
+		httpx.WriteFail(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": ok, "output": out})
+}
+
+func (s *Node) postNginxReload(w http.ResponseWriter, r *http.Request) {
+	// Re-rendering first also repairs gate files someone edited or deleted by hand.
+	if err := s.applyNginx(r.Context()); err != nil {
+		httpx.WriteFail(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Node) getNginxConfig(w http.ResponseWriter, r *http.Request) {
+	out, err := s.ng.Dump(r.Context())
+	if err != nil && out == "" {
+		httpx.WriteFail(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	_, _ = w.Write([]byte(out))
+}
+
+func (s *Node) getNginxLogs(w http.ResponseWriter, r *http.Request) {
+	s.streamLogs(w, r, s.cfg.NginxContainer)
+}
+
+// ---- alerts -----------------------------------------------------------------
+
+type alertView struct {
+	store.AlertSettings
+	SMTPPass    string `json:"smtpPass"`
+	SMTPHasPass bool   `json:"smtpHasPass"`
+}
+
+func (s *Node) getAlerts(w http.ResponseWriter, r *http.Request) {
+	a := s.st.Snapshot().Alerts
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{
+		"settings": alertView{AlertSettings: a, SMTPHasPass: a.SMTPPass != ""}, // the password never leaves the server
+		"firing":   s.al.Firing(),
+		"events":   s.al.Events(),
+	})
+}
+
+func (s *Node) putAlertSettings(w http.ResponseWriter, r *http.Request) {
+	var in store.AlertSettings
+	if err := httpx.ReadJSON(r, &in); err != nil {
+		httpx.WriteErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	for _, v := range []float64{in.CPUPct, in.MemPct, in.DiskPct} {
+		if v < 0 || v > 100 {
+			httpx.WriteErr(w, http.StatusBadRequest, "thresholds are percentages (0 turns one off)")
+			return
+		}
+	}
+	in.ForMinutes = clamp(in.ForMinutes, 1, 60)
+	in.CooldownMin = clamp(in.CooldownMin, 0, 24*60)
+	in.CertDays = clamp(in.CertDays, 0, 60)
+	if in.WebhookURL != "" && !strings.HasPrefix(in.WebhookURL, "https://") && !strings.HasPrefix(in.WebhookURL, "http://") {
+		httpx.WriteErr(w, http.StatusBadRequest, "webhook URL must start with https://")
+		return
+	}
+	err := s.st.Update(func(st *store.State) error {
+		if in.SMTPPass == "" { // empty means keep the stored password
+			in.SMTPPass = st.Alerts.SMTPPass
+		}
+		if in.SMTPHost == "" {
+			in.SMTPPass = ""
+		}
+		st.Alerts = in
+		return nil
+	})
+	if err != nil {
+		httpx.WriteErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func clamp(v, lo, hi int) int { return max(lo, min(hi, v)) }
+
+func (s *Node) postAlertTest(w http.ResponseWriter, r *http.Request) {
+	a := s.st.Snapshot().Alerts
+	if a.WebhookURL == "" && (a.SMTPHost == "" || a.SMTPTo == "") {
+		httpx.WriteErr(w, http.StatusBadRequest, "save a webhook URL or email settings first")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	err := alerts.Notify(ctx, a, alerts.Event{T: time.Now(), Key: "test", State: "firing",
+		Message: "Test alert sent by " + user(r) + " from MG Server Gate."})
+	if err != nil {
+		httpx.WriteErr(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
+}

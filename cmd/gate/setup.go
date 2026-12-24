@@ -6,7 +6,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,19 +18,23 @@ import (
 	"servergate/internal/auth"
 	"servergate/internal/config"
 	"servergate/internal/docker"
+	"servergate/internal/setuputil"
 )
 
 // image is the image setup writes into .env. The Dockerfile sets it at build time.
-var image = "ghcr.io/magdyelsayyad/server-gate:latest"
+var image = "ghcr.io/magdyelsayyad/mg-server-gate:latest"
 
-const setupUsage = `Writes docker-compose.yml, nginx.conf and .env for Server Gate into a folder.
+// agentImage is the agent image named in the install commands the core shows.
+var agentImage = "ghcr.io/magdyelsayyad/mg-server-gate-agent:latest"
+
+const setupUsage = `Writes docker-compose.yml, nginx.conf and .env for MG Server Gate into a folder.
 
   docker run --rm -it \
     -v /var/run/docker.sock:/var/run/docker.sock \
-    -v /opt/server-gate:/out \
-    ghcr.io/magdyelsayyad/server-gate setup
+    -v /opt/mg-server-gate:/out \
+    ghcr.io/magdyelsayyad/mg-server-gate setup
 
-  cd /opt/server-gate && docker compose up -d
+  cd /opt/mg-server-gate && docker compose up -d
 
 Options:
 `
@@ -63,7 +66,7 @@ func setup(args []string) int {
 		return 2
 	}
 	if st, err := os.Stat(*dir); err != nil || !st.IsDir() {
-		fmt.Fprintf(os.Stderr, "%s is not mounted. Add  -v /opt/server-gate:%s  to the docker run command.\n", *dir, *dir)
+		fmt.Fprintf(os.Stderr, "%s is not mounted. Add  -v /opt/mg-server-gate:%s  to the docker run command.\n", *dir, *dir)
 		return 1
 	}
 
@@ -71,7 +74,7 @@ func setup(args []string) int {
 	defer cancel()
 	dc := docker.New("/var/run/docker.sock")
 	_, dockerErr := dc.Version(ctx)
-	hostDir := hostPath(ctx, dc, dockerErr == nil, *dir)
+	hostDir := setuputil.HostPath(ctx, dc, dockerErr == nil, *dir)
 
 	if err := os.MkdirAll(filepath.Join(*dir, "state"), 0o755); err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -87,7 +90,7 @@ func setup(args []string) int {
 		name string
 		data []byte
 	}{{"docker-compose.yml", deploy.Compose}, {"nginx.conf", deploy.NginxConf}} {
-		wrote, err := writeFile(filepath.Join(*dir, f.name), f.data, 0o644, *force)
+		wrote, err := setuputil.WriteFile(filepath.Join(*dir, f.name), f.data, 0o644, *force)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			return 1
@@ -115,7 +118,7 @@ func setup(args []string) int {
 	if !*bundled && existing == "" {
 		if dockerErr != nil {
 			fmt.Println("Docker socket not mounted, so I can't look for a running nginx: using the bundled one.")
-		} else if name := port80Container(ctx, dc); name != "" && name != "gate-nginx" {
+		} else if name := setuputil.Port80Container(ctx, dc); name != "" && name != "mg-gate-nginx" && name != "gate-nginx" {
 			existing = name
 			fmt.Printf("Found container %q on port 80: the gate will drive it. (Use -bundled to run the gate's own nginx instead.)\n", name)
 		} else {
@@ -132,7 +135,7 @@ func setup(args []string) int {
 		Image, Nginx, User, Password, Bind string
 		Port                               int
 		Bundled, Public                    bool
-	}{Image: *img, Nginx: "gate-nginx", User: *user, Password: pass, Bundled: existing == "",
+	}{Image: *img, Nginx: "mg-gate-nginx", User: *user, Password: pass, Bundled: existing == "",
 		Bind: "127.0.0.1", Port: 7070}
 	if *port != 0 {
 		v.Bind, v.Port, v.Public = "0.0.0.0", *port, true
@@ -145,7 +148,7 @@ func setup(args []string) int {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
-	if _, err := writeFile(envPath, buf.Bytes(), 0o600, false); err != nil {
+	if _, err := setuputil.WriteFile(envPath, buf.Bytes(), 0o600, false); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
@@ -176,38 +179,6 @@ func setup(args []string) int {
 		fmt.Println("The gate's Nginx page shows when this is done.")
 	}
 	return 0
-}
-
-// hostPath finds where dir comes from on the host, by inspecting this container.
-func hostPath(ctx context.Context, dc *docker.Client, dockerOK bool, dir string) string {
-	if dockerOK {
-		if self, err := os.Hostname(); err == nil {
-			if c, err := dc.Inspect(ctx, self); err == nil {
-				for _, m := range c.Mounts {
-					if filepath.Clean(m.Destination) == filepath.Clean(dir) {
-						return m.Source
-					}
-				}
-			}
-		}
-	}
-	return "<the folder you mounted>"
-}
-
-// port80Container returns the running container that publishes host port 80, if any.
-func port80Container(ctx context.Context, dc *docker.Client) string {
-	list, err := dc.Containers(ctx, false)
-	if err != nil {
-		return ""
-	}
-	for _, c := range list {
-		for _, p := range c.Ports {
-			if p.PublicPort == 80 && len(c.Names) > 0 {
-				return strings.TrimPrefix(c.Names[0], "/")
-			}
-		}
-	}
-	return ""
 }
 
 // adminPassword takes GATE_ADMIN_PASSWORD from the environment, asks for one on a
@@ -257,24 +228,4 @@ func checkPassword(p string) error {
 		return errors.New("the password can't contain a single quote or a line break")
 	}
 	return nil
-}
-
-// writeFile writes data unless the file exists and force is false.
-func writeFile(path string, data []byte, mode fs.FileMode, force bool) (bool, error) {
-	flags := os.O_WRONLY | os.O_CREATE | os.O_TRUNC
-	if !force {
-		flags |= os.O_EXCL
-	}
-	f, err := os.OpenFile(path, flags, mode)
-	if errors.Is(err, fs.ErrExist) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	if _, err := f.Write(data); err != nil {
-		f.Close()
-		return false, err
-	}
-	return true, f.Close()
 }
