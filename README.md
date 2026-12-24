@@ -221,6 +221,8 @@ Once you can sign in (through the SSH tunnel or the direct port):
 2. In **Domains**, add `panel.example.com` → container `server-gate`, port `7070`, with HTTPS on. Use `7070` even if you chose another port with `-port`: that's the port inside the container. For a second lock at the nginx level, also put your IPs under "Only allow these IPs".
 3. Open `https://panel.example.com`.
 
+If `panel.example.com` is on Cloudflare, set its record to **DNS only** (grey cloud). See "Domains behind Cloudflare" below.
+
 ## Security
 
 The gate holds the Docker socket, so **anyone who can sign in is effectively root on the server.** It is built around that:
@@ -254,8 +256,22 @@ Allowlist lockout: set `GATE_ALLOWED_IPS=<your ip>` in `.env` and run `docker co
 | `GATE_ACME_DIRECTORY` | Let's Encrypt production | Set to the staging URL to test. |
 | `GATE_SAMPLE_INTERVAL` | `15s` | Host sampling rate (containers: twice this). |
 | `GATE_BIND` / `GATE_PORT` | `127.0.0.1` / `7070` | Where the gate's own port is published. `setup -port <n>` sets `0.0.0.0` / `<n>`, which opens it at `http://<server-ip>:<n>`. |
-| `GATE_HTTP_PORT` / `GATE_HTTPS_PORT` | `80` / `443` | Ports of the bundled nginx. |
+| `GATE_HTTP_PORT` / `GATE_HTTPS_PORT` | `80` / `443` | Host ports of the bundled nginx. Keep 80 and 443; see "Changing the nginx ports" below. |
 | `GATE_TRUSTED_PROXIES` | private ranges | Proxies whose `X-Forwarded-For` is believed. |
+
+### Changing the nginx ports
+
+`GATE_HTTP_PORT` and `GATE_HTTPS_PORT` only change the **host** ports that the bundled nginx publishes. Inside the container, nginx still listens on 80 and 443. With `GATE_HTTP_PORT=8081`, plain HTTP reaches your sites at `http://app.example.com:8081` and no longer on port 80. Three things then break:
+
+1. **Let's Encrypt certificates stop working.** Let's Encrypt always checks a domain on port 80, and you can't change that. The gate's own pre-check also calls `http://<domain>/` on port 80. New certificates fail with a "domain doesn't reach the gate" message, and existing ones can't renew, so they expire within 90 days.
+2. **HTTP-to-HTTPS redirects lose the port.** The vhosts redirect to `https://<domain>/` with no port number. That works only while `GATE_HTTPS_PORT` stays 443. If you change it, visitors are sent to port 443, where nothing answers.
+3. **Visitors must type the port**, because browsers only go to 80 and 443 by themselves.
+
+Also, don't give it the same number as `GATE_PORT` (for example both 8080), or `docker compose up` fails with "port is already allocated".
+
+Change these ports only when something else in front of the server handles ports 80 and 443 and forwards traffic to the new port. Examples are another reverse proxy, a load balancer, or Cloudflare with its own certificates. In that case, turn HTTPS off on the gate's domains, because the front proxy handles certificates.
+
+If you only wanted to free port 80 from another service, stop that service instead and keep 80 and 443 (see "port already allocated" under "Standalone install"). After editing either port, run `sudo docker compose up -d` in `/opt/server-gate`.
 
 ## Domain targets
 
@@ -264,6 +280,23 @@ Allowlist lockout: set `GATE_ALLOWED_IPS=<your ip>` in `.env` and run `docker co
 | Container | `http://<container-name>:<port>` on a shared Docker network | Apps in Docker (the usual case). Use the port the app listens on *inside* the container. |
 | Host port | `http://<docker-gateway>:<port>` | An app running on the server outside Docker. It must listen on `0.0.0.0`, not `127.0.0.1`. |
 | Address | `http://<ip-or-host>:<port>` | Anything else nginx can reach, such as another machine on a private network. |
+
+## Domains behind Cloudflare
+
+Domains whose Cloudflare record is **DNS only** (grey cloud) need nothing extra. Domains that are **Proxied** (orange cloud) need these settings in the Cloudflare dashboard for each site:
+
+1. **SSL/TLS → Overview: choose Full (strict).** Don't use Flexible. With Flexible, Cloudflare talks to your server over HTTP, the gate's nginx redirects it to HTTPS, and browsers loop with `ERR_TOO_MANY_REDIRECTS`. Full (strict) connects over HTTPS and checks the Let's Encrypt certificate the gate issued.
+2. **SSL/TLS → Edge Certificates: turn Always Use HTTPS off.** When it's on, Cloudflare redirects every `http://` request, including the check the gate makes before asking Let's Encrypt for a certificate. That check doesn't follow redirects, so it fails with "does not point at this server yet (HTTP 301)". Keep **Force HTTPS** on in the gate's domain form instead: nginx then does the same redirect and still lets Let's Encrypt through.
+3. **Don't block Let's Encrypt.** Keep Under Attack mode off for these domains. If a WAF or Bot Fight rule challenges visitors, add an exception for the path `/.well-known/acme-challenge/`, or certificates can't be issued or renewed.
+4. **Leave "Only allow these IPs" empty on proxied domains.** Behind the orange cloud, every visit reaches nginx from a Cloudflare address, so an allowlist there blocks everyone, you included. If you need IP limits, use Cloudflare's WAF or Access rules.
+5. **Keep the gate's own domain (for example `panel.example.com`) on DNS only.** If it's proxied, **Add my IP** in Settings saves a Cloudflare IP instead of yours, and the gate's allowlist stops protecting anything.
+
+| | Proxied (orange cloud) | DNS only (grey cloud) |
+|---|---|---|
+| SSL/TLS mode | Full (strict) | Not used |
+| Always Use HTTPS | Off | Not used |
+| "Only allow these IPs" in the gate | Leave empty | Works |
+| Good for the gate's own domain | No | Yes |
 
 ## Develop
 
