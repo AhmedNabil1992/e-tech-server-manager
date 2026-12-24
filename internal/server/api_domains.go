@@ -1,0 +1,321 @@
+package server
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"net/http"
+	"net/netip"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"servergate/internal/auth"
+	"servergate/internal/config"
+	"servergate/internal/store"
+)
+
+var (
+	hostRe  = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$`)
+	labelRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
+)
+
+type domainInput struct {
+	Names      []string `json:"names"`
+	TargetKind string   `json:"targetKind"`
+	TargetHost string   `json:"targetHost"`
+	TargetPort int      `json:"targetPort"`
+	TargetTLS  bool     `json:"targetTLS"`
+	HTTPS      bool     `json:"https"`
+	ForceHTTPS bool     `json:"forceHTTPS"`
+	WebSockets bool     `json:"websockets"`
+	MaxBodyMB  int      `json:"maxBodyMB"`
+	AllowIPs   []string `json:"allowIPs"`
+	Extra      string   `json:"extra"`
+	Enabled    *bool    `json:"enabled"`
+}
+
+// normalise validates the input and fills d. Everything that ends up in an nginx
+// file is checked against a strict pattern, so input cannot inject directives (the
+// Extra field is the deliberate exception and is still checked by nginx -t).
+func (in *domainInput) normalise(d *store.Domain) error {
+	var names []string
+	for _, n := range in.Names {
+		n = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(n)), ".")
+		if n == "" {
+			continue
+		}
+		if !hostRe.MatchString(n) || len(n) > 253 {
+			return fmt.Errorf("%q is not a valid domain name (wildcards are not supported)", n)
+		}
+		if !slices.Contains(names, n) {
+			names = append(names, n)
+		}
+	}
+	if len(names) == 0 {
+		return errors.New("add at least one domain name")
+	}
+	if len(names) > 20 {
+		return errors.New("at most 20 names per domain")
+	}
+	if in.TargetPort < 1 || in.TargetPort > 65535 {
+		return errors.New("port must be between 1 and 65535")
+	}
+	host := strings.TrimSpace(in.TargetHost)
+	switch in.TargetKind {
+	case "container":
+		if !idRe.MatchString(host) {
+			return errors.New("choose a container")
+		}
+	case "host":
+		host = ""
+	case "address":
+		h := strings.ToLower(host)
+		if _, err := netip.ParseAddr(h); err != nil && !hostRe.MatchString(h) && !labelRe.MatchString(h) {
+			return fmt.Errorf("%q is not a valid IP or host name", host)
+		}
+		host = h
+	default:
+		return errors.New("target must be container, host or address")
+	}
+	var allow []string
+	for _, a := range in.AllowIPs {
+		a = strings.TrimSpace(a)
+		if a == "" {
+			continue
+		}
+		p, err := config.ParsePrefix(a)
+		if err != nil {
+			return err
+		}
+		allow = append(allow, p.String())
+	}
+	if in.MaxBodyMB < 0 || in.MaxBodyMB > 10240 {
+		return errors.New("max body size must be 0-10240 MB")
+	}
+	if len(in.Extra) > 4000 {
+		return errors.New("extra directives are limited to 4000 characters")
+	}
+	d.Names, d.TargetKind, d.TargetHost, d.TargetPort, d.TargetTLS = names, in.TargetKind, host, in.TargetPort, in.TargetTLS
+	d.HTTPS, d.ForceHTTPS, d.WebSockets, d.MaxBodyMB, d.AllowIPs = in.HTTPS, in.ForceHTTPS && in.HTTPS, in.WebSockets, in.MaxBodyMB, allow
+	d.Extra = strings.TrimSpace(in.Extra)
+	if in.Enabled != nil {
+		d.Enabled = *in.Enabled
+	}
+	return nil
+}
+
+func checkUnique(st *store.State, d *store.Domain) error {
+	for _, o := range st.Domains {
+		if o.ID == d.ID {
+			continue
+		}
+		for _, n := range d.Names {
+			if slices.Contains(o.Names, n) {
+				return fmt.Errorf("%s is already used by the domain %s", n, o.Primary())
+			}
+		}
+	}
+	return nil
+}
+
+func (s *Server) applyNginx(ctx context.Context) error {
+	return s.ng.Apply(ctx, s.st.Snapshot().Domains)
+}
+
+func (s *Server) getDomains(w http.ResponseWriter, r *http.Request, _ store.User) {
+	ds := s.st.Snapshot().Domains
+	if ds == nil {
+		ds = []store.Domain{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"domains": ds, "acmeStaging": strings.Contains(s.cfg.ACMEDirectory, "staging")})
+}
+
+func (s *Server) issueLater(id string) {
+	go func() {
+		if err := s.certs.Issue(s.bg, id, false); err != nil {
+			log.Printf("certs: %s: %v", id, err)
+		}
+	}()
+}
+
+func (s *Server) postDomain(w http.ResponseWriter, r *http.Request, _ store.User) {
+	var in domainInput
+	if err := readJSON(r, &in); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	now := time.Now()
+	d := store.Domain{ID: auth.RandomToken(9), Enabled: true, Created: now, Updated: now, Cert: store.CertStatus{State: "none"}}
+	if err := in.normalise(&d); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := s.st.Update(func(st *store.State) error {
+		if err := checkUnique(st, &d); err != nil {
+			return err
+		}
+		st.Domains = append(st.Domains, d)
+		return nil
+	}); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := s.applyNginx(r.Context()); err != nil {
+		_ = s.st.Update(func(st *store.State) error {
+			st.Domains = slices.DeleteFunc(st.Domains, func(x store.Domain) bool { return x.ID == d.ID })
+			return nil
+		})
+		writeFail(w, err)
+		return
+	}
+	if d.HTTPS && d.Enabled {
+		s.issueLater(d.ID)
+	}
+	writeJSON(w, http.StatusCreated, d)
+}
+
+func (s *Server) putDomain(w http.ResponseWriter, r *http.Request, _ store.User) {
+	id := r.PathValue("id")
+	var in domainInput
+	if err := readJSON(r, &in); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	var old, next store.Domain
+	if err := s.st.Update(func(st *store.State) error {
+		d := st.Domain(id)
+		if d == nil {
+			return errors.New("domain not found")
+		}
+		old = *d
+		next = *d
+		if err := in.normalise(&next); err != nil {
+			return err
+		}
+		if err := checkUnique(st, &next); err != nil {
+			return err
+		}
+		if !slices.Equal(old.Names, next.Names) {
+			next.Cert = store.CertStatus{State: "none"} // the old certificate does not cover the new names
+		}
+		next.Updated = time.Now()
+		*d = next
+		return nil
+	}); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := s.applyNginx(r.Context()); err != nil {
+		_ = s.st.Update(func(st *store.State) error {
+			if d := st.Domain(id); d != nil {
+				*d = old
+			}
+			return nil
+		})
+		writeFail(w, err)
+		return
+	}
+	if old.Primary() != next.Primary() {
+		s.certs.RemoveFiles(old.Primary())
+	}
+	if next.Enabled && next.HTTPS && (next.Cert.State == "none" || !s.ng.HasCert(next.Primary())) {
+		s.issueLater(id)
+	}
+	writeJSON(w, http.StatusOK, next)
+}
+
+func (s *Server) deleteDomain(w http.ResponseWriter, r *http.Request, _ store.User) {
+	id := r.PathValue("id")
+	var old store.Domain
+	idx := -1
+	if err := s.st.Update(func(st *store.State) error {
+		idx = slices.IndexFunc(st.Domains, func(x store.Domain) bool { return x.ID == id })
+		if idx < 0 {
+			return errors.New("domain not found")
+		}
+		old = st.Domains[idx]
+		st.Domains = slices.Delete(st.Domains, idx, idx+1)
+		return nil
+	}); err != nil {
+		writeErr(w, http.StatusNotFound, err.Error())
+		return
+	}
+	if err := s.applyNginx(r.Context()); err != nil {
+		_ = s.st.Update(func(st *store.State) error {
+			st.Domains = slices.Insert(st.Domains, min(idx, len(st.Domains)), old)
+			return nil
+		})
+		writeFail(w, err)
+		return
+	}
+	s.certs.RemoveFiles(old.Primary())
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) postCert(w http.ResponseWriter, r *http.Request, _ store.User) {
+	id := r.PathValue("id")
+	var in struct {
+		SkipProbe bool `json:"skipProbe"`
+	}
+	_ = readJSON(r, &in)
+	snap := s.st.Snapshot()
+	d := snap.Domain(id)
+	if d == nil {
+		writeErr(w, http.StatusNotFound, "domain not found")
+		return
+	}
+	if !d.Enabled || !d.HTTPS {
+		writeErr(w, http.StatusBadRequest, "enable the domain and HTTPS first")
+		return
+	}
+	go func() {
+		if err := s.certs.Issue(s.bg, id, in.SkipProbe); err != nil {
+			log.Printf("certs: %s: %v", d.Primary(), err)
+		}
+	}()
+	writeJSON(w, http.StatusAccepted, map[string]any{"ok": true})
+}
+
+// postProbe checks each name reaches this server, without touching Let's Encrypt.
+func (s *Server) postProbe(w http.ResponseWriter, r *http.Request, _ store.User) {
+	snap := s.st.Snapshot()
+	d := snap.Domain(r.PathValue("id"))
+	if d == nil {
+		writeErr(w, http.StatusNotFound, "domain not found")
+		return
+	}
+	type result struct {
+		Name  string `json:"name"`
+		OK    bool   `json:"ok"`
+		Error string `json:"error,omitempty"`
+	}
+	out := []result{}
+	for _, n := range d.Names {
+		res := result{Name: n, OK: true}
+		if err := s.certs.Probe(r.Context(), n); err != nil {
+			res.OK, res.Error = false, err.Error()
+		}
+		out = append(out, res)
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) postConflicts(w http.ResponseWriter, r *http.Request, _ store.User) {
+	var in struct{ Names []string }
+	if err := readJSON(r, &in); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	c, err := s.ng.Conflicts(r.Context(), in.Names)
+	if err != nil {
+		writeFail(w, err)
+		return
+	}
+	if c == nil {
+		c = []string{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"conflicts": c})
+}

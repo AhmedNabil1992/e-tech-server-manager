@@ -1,0 +1,193 @@
+// Package store keeps the gate's configuration in one JSON file. The data is small
+// (users, domains, settings), so a file with atomic writes beats running a database.
+package store
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+)
+
+type User struct {
+	Name     string    `json:"name"`
+	PassHash string    `json:"passHash"`
+	Created  time.Time `json:"created"`
+}
+
+type CertStatus struct {
+	State    string    `json:"state"` // none | pending | valid | error
+	NotAfter time.Time `json:"notAfter"`
+	Issued   time.Time `json:"issued"`
+	Tried    time.Time `json:"tried"`
+	Error    string    `json:"error,omitempty"`
+	Names    []string  `json:"names,omitempty"`
+}
+
+// Domain connects one or more host names to an internal target.
+type Domain struct {
+	ID         string     `json:"id"`
+	Names      []string   `json:"names"`      // first name is the primary
+	TargetKind string     `json:"targetKind"` // container | host | address
+	TargetHost string     `json:"targetHost"` // container name, or host/IP for address
+	TargetPort int        `json:"targetPort"`
+	TargetTLS  bool       `json:"targetTLS"` // upstream speaks https
+	HTTPS      bool       `json:"https"`     // issue a certificate and serve 443
+	ForceHTTPS bool       `json:"forceHTTPS"`
+	WebSockets bool       `json:"websockets"`
+	MaxBodyMB  int        `json:"maxBodyMB"`
+	AllowIPs   []string   `json:"allowIPs"`
+	Extra      string     `json:"extra"` // raw directives inside location /
+	Enabled    bool       `json:"enabled"`
+	Cert       CertStatus `json:"cert"`
+	Created    time.Time  `json:"created"`
+	Updated    time.Time  `json:"updated"`
+}
+
+func (d Domain) Primary() string {
+	if len(d.Names) == 0 {
+		return ""
+	}
+	return d.Names[0]
+}
+
+type AlertSettings struct {
+	CPUPct        float64 `json:"cpuPct"`
+	MemPct        float64 `json:"memPct"`
+	DiskPct       float64 `json:"diskPct"`
+	ForMinutes    int     `json:"forMinutes"`
+	ContainerDown bool    `json:"containerDown"`
+	CertDays      int     `json:"certDays"`
+	CooldownMin   int     `json:"cooldownMin"`
+	WebhookURL    string  `json:"webhookURL"`
+	SMTPHost      string  `json:"smtpHost"`
+	SMTPPort      int     `json:"smtpPort"`
+	SMTPUser      string  `json:"smtpUser"`
+	SMTPPass      string  `json:"smtpPass"`
+	SMTPFrom      string  `json:"smtpFrom"`
+	SMTPTo        string  `json:"smtpTo"`
+}
+
+func DefaultAlerts() AlertSettings {
+	return AlertSettings{CPUPct: 90, MemPct: 90, DiskPct: 85, ForMinutes: 5, ContainerDown: true,
+		CertDays: 14, CooldownMin: 60, SMTPPort: 587}
+}
+
+type State struct {
+	Version     int           `json:"version"`
+	Users       []User        `json:"users"`
+	Domains     []Domain      `json:"domains"`
+	Alerts      AlertSettings `json:"alerts"`
+	AllowedIPs  []string      `json:"allowedIPs"`
+	ACMEKey     string        `json:"acmeKey,omitempty"`
+	ACMEAccount string        `json:"acmeAccount,omitempty"` // directory URL the key is registered with
+}
+
+func (s *State) User(name string) *User {
+	for i := range s.Users {
+		if s.Users[i].Name == name {
+			return &s.Users[i]
+		}
+	}
+	return nil
+}
+
+func (s *State) Domain(id string) *Domain {
+	for i := range s.Domains {
+		if s.Domains[i].ID == id {
+			return &s.Domains[i]
+		}
+	}
+	return nil
+}
+
+type Store struct {
+	mu   sync.RWMutex
+	path string
+	st   State
+}
+
+func Open(path string) (*Store, error) {
+	s := &Store{path: path, st: State{Version: 1, Alerts: DefaultAlerts()}}
+	b, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			return nil, err
+		}
+		return s, s.save(&s.st)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(b, &s.st); err != nil {
+		return nil, fmt.Errorf("parse %s: %w", path, err)
+	}
+	return s, nil
+}
+
+// Snapshot returns a deep copy that the caller may keep and modify.
+func (s *Store) Snapshot() State {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return clone(&s.st)
+}
+
+// Update runs fn on a copy of the state and saves it only if fn succeeds.
+func (s *Store) Update(fn func(*State) error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	next := clone(&s.st)
+	if err := fn(&next); err != nil {
+		return err
+	}
+	if err := s.save(&next); err != nil {
+		return err
+	}
+	s.st = next
+	return nil
+}
+
+func (s *Store) save(st *State) error {
+	b, err := json.MarshalIndent(st, "", "  ")
+	if err != nil {
+		return err
+	}
+	return WriteFileAtomic(s.path, b, 0o600)
+}
+
+func clone(st *State) State {
+	b, _ := json.Marshal(st)
+	var out State
+	_ = json.Unmarshal(b, &out)
+	return out
+}
+
+// WriteFileAtomic writes to a temp file in the same folder and renames it over path,
+// so readers never see a half-written file.
+func WriteFileAtomic(path string, data []byte, perm os.FileMode) error {
+	dir := filepath.Dir(path)
+	f, err := os.CreateTemp(dir, ".tmp-"+filepath.Base(path)+"-*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	defer os.Remove(tmp)
+	if _, err := f.Write(data); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmp, perm); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}

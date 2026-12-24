@@ -1,0 +1,5 @@
+.env
+.git
+state
+*.md
+install.sh
