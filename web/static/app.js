@@ -2,6 +2,7 @@ import { h, icon } from "./dom.js";
 import { api, setAuthLost, field, current, href } from "./lib.js";
 import * as pages from "./pages.js";
 import { servers } from "./servers.js";
+import { dashboard } from "./dashboard.js";
 
 const root = document.getElementById("app");
 
@@ -14,6 +15,7 @@ const NODE_ROUTES = {
   alerts: ["Alerts", pages.alerts],
 };
 const GLOBAL_ROUTES = {
+  dashboard: ["Dashboard", dashboard],
   servers: ["Servers", servers],
   settings: ["Settings", pages.settings],
 };
@@ -139,6 +141,7 @@ function currentPage() { return NODE_ROUTES[page] ? page : "overview"; }
 
 function parse() {
   const parts = location.hash.replace(/^#\/?/, "").split("/").filter(Boolean).map(decodeURIComponent);
+  if (!parts.length) return { global: "dashboard" };
   if (parts.length === 1 && GLOBAL_ROUTES[parts[0]]) return { global: parts[0] };
   if (parts.length === 1 && NODE_ROUTES[parts[0]]) return { sid: "local", page: parts[0] }; // old links
   if (parts.length >= 2 && /^[a-zA-Z0-9_-]{1,32}$/.test(parts[0])) return { sid: parts[0], page: NODE_ROUTES[parts[1]] ? parts[1] : "overview" };

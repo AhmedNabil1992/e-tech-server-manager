@@ -22,15 +22,17 @@ function fullTime(t) {
 }
 
 /**
- * createChart({ title, series: [{ name }], format, fixedMax, ref: {value, label} })
+ * createChart({ title, series: [{ name, slot }], format, fixedMax, ref: {value, label} })
+ * slot (1-8) picks the series color, so one entity keeps its color across charts.
  * returns { el, update(times, valuesPerSeries, nowText) }
  */
 export function createChart(opt) {
   const multi = opt.series.length > 1;
+  const cls = i => "s" + (opt.series[i].slot || i + 1);
   const nowEl = h("span", { class: "now" });
   const tableBtn = h("button", { class: "ghost sm", type: "button", "aria-expanded": "false" }, "Table");
   const legend = multi
-    ? h("div", { class: "legend" }, opt.series.map((s, i) => h("span", {}, h("i", { class: "s" + (i + 1) }), s.name)))
+    ? h("div", { class: opt.series.length > 2 ? "legend wide" : "legend" }, opt.series.map((s, i) => h("span", {}, h("i", { class: cls(i) }), s.name)))
     : null;
   const plot = h("div", { class: "plot", tabindex: "0", role: "img" });
   const tip = h("div", { class: "tip", hidden: true });
@@ -100,13 +102,13 @@ export function createChart(opt) {
     for (let i = 1; i < times.length; i++) gaps.push(times[i] - times[i - 1]);
     const typical = gaps.slice().sort((a, b) => a - b)[Math.floor(gaps.length / 2)] || 1;
     vals.forEach((v, si) => {
-      let d = "", area = "", start = -1;
+      let d = "", area = "", start = -1, prev = -1;
       for (let i = 0; i < times.length; i++) {
-        const brk = i === 0 || times[i] - times[i - 1] > typical * 3 || v[i] == null;
         if (v[i] == null) continue;
+        const brk = prev < 0 || times[i] - times[prev] > typical * 3;
         const x = X(times[i]).toFixed(1), y = Y(v[i]).toFixed(1);
         if (brk) {
-          if (start >= 0 && !multi) area += `L${X(times[i - 1]).toFixed(1)},${Y(0)}Z`;
+          if (start >= 0 && !multi) area += `L${X(times[prev]).toFixed(1)},${Y(0)}Z`;
           d += `M${x},${y}`;
           if (!multi) area += `M${x},${Y(0)}L${x},${y}`;
           start = i;
@@ -114,10 +116,11 @@ export function createChart(opt) {
           d += `L${x},${y}`;
           if (!multi) area += `L${x},${y}`;
         }
+        prev = i;
       }
-      if (!multi && start >= 0) area += `L${X(times[times.length - 1]).toFixed(1)},${Y(0)}Z`;
+      if (!multi && start >= 0) area += `L${X(times[prev]).toFixed(1)},${Y(0)}Z`;
       if (!multi) root.append(svg("path", { class: "area", d: area }));
-      root.append(svg("path", { class: `line s${si + 1}`, d }));
+      root.append(svg("path", { class: `line ${cls(si)}`, d }));
     });
     geo = { X, Y, W, root };
     if (cursor >= 0) showCursor(cursor);
@@ -130,10 +133,10 @@ export function createChart(opt) {
     const x = geo.X(times[i]);
     geo.root.append(svg("line", { class: "cross hover", x1: x, x2: x, y1: PAD.top, y2: plot.clientHeight - PAD.bottom }));
     vals.forEach((v, si) => {
-      if (v[i] != null) geo.root.append(svg("circle", { class: `dot s${si + 1} hover`, cx: x, cy: geo.Y(v[i]), r: 4 }));
+      if (v[i] != null) geo.root.append(svg("circle", { class: `dot ${cls(si)} hover`, cx: x, cy: geo.Y(v[i]), r: 4 }));
     });
     tip.replaceChildren(h("div", { class: "t" }, fullTime(times[i])),
-      ...vals.map((v, si) => h("div", { class: "r" }, h("i", { class: "s" + (si + 1) }),
+      ...vals.map((v, si) => h("div", { class: "r" }, h("i", { class: cls(si) }),
         h("b", {}, v[i] == null ? "–" : opt.format(v[i])), h("span", { class: "n" }, opt.series[si].name))));
     tip.hidden = false;
     const tw = tip.offsetWidth;
