@@ -149,6 +149,7 @@ type Endpoint struct {
 type ContainerJSON struct {
 	ID           string `json:"Id"`
 	Name         string `json:"Name"`
+	Image        string `json:"Image"` // the image ID it was created from
 	Created      string `json:"Created"`
 	RestartCount int    `json:"RestartCount"`
 	State        struct {

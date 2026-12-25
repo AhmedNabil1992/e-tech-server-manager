@@ -64,6 +64,7 @@ type Manager struct {
 	conns  map[string]*conn
 	status map[string]Status
 	kick   chan struct{}
+	relay  *relay
 }
 
 // New loads the core's client certificate from the store, making one on first start.
@@ -82,7 +83,7 @@ func New(st *store.Store, version string) (*Manager, error) {
 		return nil, fmt.Errorf("core certificate in state.json: %w", err)
 	}
 	return &Manager{st: st, cert: c, coreFP: fp, version: version, conns: map[string]*conn{},
-		status: map[string]Status{}, kick: make(chan struct{}, 1)}, nil
+		status: map[string]Status{}, kick: make(chan struct{}, 1), relay: newRelay()}, nil
 }
 
 func (m *Manager) CoreFP() string { return m.coreFP }
@@ -158,6 +159,7 @@ func (m *Manager) drop(id string) {
 		delete(m.conns, id)
 	}
 	delete(m.status, id)
+	m.relay.repush(id) // a changed address may be another agent: push the thresholds again
 }
 
 // Pair proves the agent knows the token's secret for the certificate it presents,
@@ -271,6 +273,7 @@ func (m *Manager) check(ctx context.Context, a store.Agent) {
 			if json.Unmarshal(ov, &o) == nil {
 				st.Hostname, st.Version = o.Host.Hostname, o.Gate.Version
 			}
+			m.pushAlerts(ctx, a)
 		}
 	}
 	st.Paired = a.AgentFP != ""
@@ -285,9 +288,22 @@ func (m *Manager) check(ctx context.Context, a store.Agent) {
 }
 
 func (m *Manager) get(ctx context.Context, a store.Agent, path string) (json.RawMessage, error) {
+	return m.do(ctx, a, http.MethodGet, path, nil)
+}
+
+// do calls an agent as the core itself (not on behalf of a signed-in user).
+func (m *Manager) do(ctx context.Context, a store.Agent, method, path string, body []byte) (json.RawMessage, error) {
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, baseURL(a)+path, nil)
+	var rd io.Reader
+	if body != nil {
+		rd = bytes.NewReader(body)
+	}
+	req, _ := http.NewRequestWithContext(ctx, method, baseURL(a)+path, rd)
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	req.Header.Set(node.UserHeader, "the core")
 	resp, err := (&http.Client{Transport: m.transport(a)}).Do(req)
 	if err != nil {
 		return nil, explain(a, err)
@@ -320,11 +336,13 @@ func (m *Manager) Run(ctx context.Context, every time.Duration) {
 
 func (m *Manager) pollAll(ctx context.Context) {
 	var wg sync.WaitGroup
-	for _, a := range m.st.Snapshot().Servers {
+	servers := m.st.Snapshot().Servers
+	for _, a := range servers {
 		wg.Add(1)
 		go func() { defer wg.Done(); m.check(ctx, a) }()
 	}
 	wg.Wait()
+	m.watch(servers)
 }
 
 // Kick asks Run to poll now (after a server was added or changed).

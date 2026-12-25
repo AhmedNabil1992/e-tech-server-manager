@@ -24,6 +24,8 @@ RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath \
 # Runs as root because the Docker socket and the host's /proc need it; compose
 # drops every capability and mounts the filesystem read-only.
 FROM gcr.io/distroless/static-debian12 AS agent
+ARG VERSION=dev
+LABEL org.opencontainers.image.version=$VERSION
 COPY --from=build /out/mg-agent /mg-agent
 ENV GOMEMLIMIT=48MiB GOGC=75
 EXPOSE 7443
@@ -32,6 +34,8 @@ ENTRYPOINT ["/mg-agent"]
 
 # The core is the last stage, so a plain `docker build` makes it.
 FROM gcr.io/distroless/static-debian12 AS core
+ARG VERSION=dev
+LABEL org.opencontainers.image.version=$VERSION
 COPY --from=build /out/mg-gate /mg-gate
 ENV GOMEMLIMIT=48MiB GOGC=75
 EXPOSE 7070

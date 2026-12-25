@@ -1,0 +1,107 @@
+import { h } from "./dom.js";
+import { api, ApiError, bytes, rate, pct, ago, drawer, empty } from "./lib.js";
+
+// ---- Peak usage: the busiest moments per server, and what was busy then ----------
+
+export const PEAK_RANGES = [["1h", "1 hour"], ["6h", "6 hours"], ["24h", "24 hours"], ["168h", "7 days"]];
+
+const METRICS = [
+  { key: "cpu", label: "CPU", value: p => pct(p.v), who: "procs", use: u => pct(u.cpu) },
+  { key: "mem", label: "Memory", value: p => pct(p.v), extra: p => p.bytes ? bytes(p.bytes, true) : "", who: "procs", use: u => bytes(u.mem, true) },
+  { key: "netRx", label: "Network in", value: p => rate(p.v, true), who: "containers", use: u => rate(u.netRx, true) },
+  { key: "netTx", label: "Network out", value: p => rate(p.v, true), who: "containers", use: u => rate(u.netTx, true) },
+];
+
+const when = t => new Date(t * 1000).toLocaleString(undefined, { weekday: "short", hour: "2-digit", minute: "2-digit" });
+const whoName = (u, m) => m.who === "procs" ? (u.container ? `${u.name} (${u.container})` : u.name) : u.name;
+
+// peaksCard(servers): servers() returns the dashboard's current list; call
+// refresh() after it changes. Returns { el, refresh, destroy }.
+export function peaksCard(servers, isOnline) {
+  let range = "24h", data = new Map(), seq = 0;
+  const body = h("tbody", {});
+  const note = h("p", { class: "muted small", style: "margin: 8px 0 0" },
+    "CPU and memory list the processes using the most at the peak; network lists containers, since Linux keeps no per-process traffic counters. ",
+    "Peaks are recorded from the moment a server runs this version.");
+  const seg = h("div", { class: "seg", role: "group", "aria-label": "Peak range" });
+  const renderSeg = () => seg.replaceChildren(...PEAK_RANGES.map(([k, label]) =>
+    h("button", { type: "button", "aria-pressed": String(k === range), onclick: () => { range = k; renderSeg(); refresh(); } }, label)));
+  renderSeg();
+
+  const el = h("div", { class: "card" },
+    h("div", { class: "card-head" }, h("h2", {}, "Peak usage"), h("span", { class: "sub small" }, "Highest moment per resource, and its top consumer"), h("span", { class: "spacer" }), seg),
+    h("div", { class: "table-wrap" }, h("table", { class: "compare peaks" },
+      h("thead", {}, h("tr", {}, h("th", {}, "Server"), METRICS.map(m => h("th", {}, m.label)), h("th", {}, ""))), body)),
+    note);
+
+  async function refresh() {
+    const list = servers();
+    const my = ++seq;
+    el.classList.add("loading");
+    const res = await Promise.allSettled(list.map(s => isOnline(s)
+      ? api.get(`/api/s/${encodeURIComponent(s.id)}/metrics/peaks?range=${range}&n=5`)
+      : Promise.reject(new Error("offline"))));
+    if (my !== seq) return;
+    data = new Map(list.map((s, i) => [s.id, res[i].status === "fulfilled" ? res[i].value.peaks : { error: res[i].reason }]));
+    el.classList.remove("loading");
+    render();
+  }
+
+  function render() {
+    const list = servers();
+    if (!list.length) { body.replaceChildren(h("tr", {}, h("td", { colspan: METRICS.length + 2 }, empty("No servers", "")))); return; }
+    body.replaceChildren(...list.map(s => {
+      const d = data.get(s.id);
+      const err = !d ? "Loading…" : d.error ? errText(s, d.error) : null;
+      if (err) return h("tr", { class: "off" }, h("td", {}, s.name), h("td", { colspan: METRICS.length + 1, class: "muted" }, err));
+      return h("tr", {},
+        h("td", {}, h("a", { class: "cell-main", href: `#/${encodeURIComponent(s.id)}/overview` }, s.name)),
+        METRICS.map(m => peakCell(m, d[m.key]?.[0])),
+        h("td", { class: "num" }, h("button", { type: "button", class: "ghost sm", onclick: () => details(s, d) }, "All peaks")));
+    }));
+  }
+
+  function errText(s, e) {
+    if (!isOnline(s)) return "Not reporting";
+    if (e instanceof ApiError && e.status === 404) return "Update this server's agent to record peaks";
+    return "Could not load peaks: " + (e?.message || e);
+  }
+
+  function details(s, d) {
+    const label = PEAK_RANGES.find(r => r[0] === range)[1];
+    drawer(`Peaks · ${s.name}`, h("p", { class: "muted" }, `Highest moments in the last ${label}, highest first.`),
+      METRICS.map(m => h("section", { class: "stack", style: "margin-top: 16px" }, h("h3", {}, m.label), peakTable(m, d[m.key] || []))));
+  }
+
+  return { el, refresh, destroy: () => { seq++; } };
+}
+
+function peakCell(m, p) {
+  if (!p) return h("td", { class: "muted" }, "No peak yet");
+  const top = (p[m.who] || [])[0];
+  return h("td", { class: "peak" },
+    h("div", { class: "bar-val" }, h("strong", {}, m.value(p)), m.extra ? h("span", {}, m.extra(p)) : null),
+    h("div", { class: "cell-sub", title: new Date(p.t * 1000).toLocaleString() }, `${when(p.t)} · ${ago(p.t)}`),
+    top ? h("div", { class: "cell-sub top", title: top.cmd || null }, "Top: ", h("span", { class: "mono" }, whoName(top, m)), ` ${m.use(top)}`) : null);
+}
+
+function peakTable(m, peaks) {
+  if (!peaks.length) return h("p", { class: "muted" }, "No peak recorded in this range yet.");
+  const cpuOrMem = m.who === "procs";
+  return h("div", { class: "table-wrap" }, h("table", { class: "peak-list" },
+    h("thead", {}, h("tr", {}, h("th", {}, "When"), h("th", { class: "num" }, m.label),
+      h("th", {}, cpuOrMem ? "Top processes at that moment" : "Top containers at that moment"))),
+    h("tbody", {}, peaks.map(p => {
+      const who = p[m.who] || [];
+      return h("tr", {},
+        h("td", {}, when(p.t), h("div", { class: "cell-sub" }, ago(p.t))),
+        h("td", { class: "num" }, m.value(p), m.extra?.(p) ? h("div", { class: "cell-sub" }, m.extra(p)) : null),
+        h("td", {}, who.length
+          ? h("ol", { class: "procs" }, who.map(u => h("li", { title: u.cmd || null },
+            h("span", { class: "mono" }, whoName(u, m)),
+            h("span", { class: "muted" }, ` ${m.use(u)}`),
+            cpuOrMem ? h("span", { class: "muted small" }, ` · ${m.key === "cpu" ? bytes(u.mem, true) : pct(u.cpu)} · pid ${u.pid}`) : null,
+            u.cmd && u.cmd !== u.name ? h("div", { class: "cell-sub mono" }, u.cmd) : null)))
+          : h("span", { class: "muted" }, cpuOrMem ? "No process data" : "No container traffic (host-network processes are not attributed)")));
+    }))));
+}

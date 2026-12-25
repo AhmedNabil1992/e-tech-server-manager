@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -58,6 +59,17 @@ func (s *Node) getOverview(w http.ResponseWriter, r *http.Request) {
 func (s *Node) getHostMetrics(w http.ResponseWriter, r *http.Request) {
 	d := parseRange(r, time.Hour, 7*24*time.Hour)
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"fields": metrics.HostFields, "points": nonNil(s.col.HostHistory(d))})
+}
+
+// getPeaks lists the highest CPU, memory and network moments in the range, each
+// with the processes (or, for network, containers) using the most at that time.
+func (s *Node) getPeaks(w http.ResponseWriter, r *http.Request) {
+	d := parseRange(r, 24*time.Hour, 7*24*time.Hour)
+	n := 5
+	if v, err := strconv.Atoi(r.URL.Query().Get("n")); err == nil {
+		n = clamp(v, 1, 20)
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"range": d.Seconds(), "peaks": s.col.PeakList(d, n)})
 }
 
 // ---- nginx ------------------------------------------------------------------

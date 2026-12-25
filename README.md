@@ -80,7 +80,18 @@ To do the same on a gate that's already installed, edit `/opt/mg-server-gate/.en
 
 **The page is then open to the whole internet over plain HTTP, and anyone who signs in is root on the server.** Your password crosses the network unencrypted. As soon as you're in, add your IP under **Settings → Who can open the gate**, and give the gate an HTTPS domain (see "Give the gate its own address"). After that, set `GATE_BIND=127.0.0.1` again so the plain-HTTP port is closed.
 
-**Update:** `cd /opt/mg-server-gate && sudo docker compose pull && sudo docker compose up -d`. To stay on one version, set `GATE_IMAGE` in `.env` to a `:sha-<commit>` or `:<version>` tag.
+**Update:** from the panel (see "Update from the panel" below), or on the server: `cd /opt/mg-server-gate && sudo docker compose pull && sudo docker compose up -d`. To stay on one version, set `GATE_IMAGE` in `.env` to a `:sha-<commit>` or `:<version>` tag.
+
+### Update from the panel
+
+**Servers → Check for updates** downloads the newest image for the core and every online agent and marks the ones that have one. **Update** on a row installs it on that server; **Update all** does the agents one at a time, then the core. Each server is unreachable for about a minute; websites keep running, since nginx is a separate container. After the core updates, the panel reloads and you sign in again.
+
+How it works: the server pulls the image it was started from (`GATE_IMAGE`), and when that is newer it starts a short-lived helper container from the new image. The helper stops the gate or agent, creates it again with exactly the same settings on the new image, and waits for its health check. If the new version does not report healthy within two minutes, the helper removes it and starts the previous container again: the row then says **Last update failed**, with the helper's log under **Details**.
+
+- A pinned `GATE_IMAGE` tag stays pinned: the panel only installs a newer build of that same tag. Change the tag in `.env` and run `docker compose up -d` to move to another one.
+- A server whose image is built on the server itself (`mg-server-gate:local`) cannot update from the panel. Rebuild it there.
+- Servers still on a version without the **Update** button need one update on the server first.
+- While an update is pending, the running image is also tagged `:mg-previous`, so the helper can tell the image's settings from the container's. A successful update removes that tag.
 
 ### Build on the server instead (no registry)
 
@@ -253,6 +264,8 @@ If `panel.example.com` is on Cloudflare, set its record to **DNS only** (grey cl
 
 One gate, the **core**, can control any number of other servers. Each of them runs **mg-server-gate-agent**, a small container with no UI and no sign-in. From the core you get everything you have on its own server: metrics, containers, logs, Docker clean-up, nginx, domains with Let's Encrypt, and alerts. Switch between servers with the **Server** menu at the top of the sidebar. The **Servers** page lists them all with CPU, memory, disk and online state.
 
+Alerts are set once, on the core's own **Alerts** page, and cover every server. The core gives each agent its thresholds, collects what each agent finds, and sends the alerts through its own webhook and email, naming the server. It also sends an alert when an agent stops answering for longer than the "For (minutes)" setting, and another when the agent answers again. An agent's own Alerts page shows its alerts and the limits it was given, but you can't change them there.
+
 ```
 your browser ──► core (mg-server-gate) ──mutual TLS──► agent :<port>  (server 2)
                                         └─mutual TLS──► agent :<port>  (server 3)
@@ -329,7 +342,7 @@ Within about 15 seconds the server shows as **Online** in the core. If it doesn'
 | `GATE_AGENT_BIND` / `GATE_AGENT_PORT` | Where the control port is published on the host. |
 | `GATE_IMAGE`, `COMPOSE_PROFILES`, `GATE_NGINX_CONTAINER`, `GATE_ACME_*`, `GATE_SAMPLE_INTERVAL`, `GATE_HTTP_PORT`, `GATE_HTTPS_PORT` | Same meaning as for the core. |
 
-**Update an agent:** `cd /opt/mg-server-gate-agent && sudo docker compose pull && sudo docker compose up -d`. Keep the core and its agents on the same version: the Servers page flags an agent whose version differs.
+**Update an agent:** click **Update** on its row in **Servers** (see "Update from the panel"), or on the server: `cd /opt/mg-server-gate-agent && sudo docker compose pull && sudo docker compose up -d`. Keep the core and its agents on the same version: the Servers page flags an agent whose version differs.
 
 **Move an agent to another core, or replace a lost token:** in the core, click **New token** (or add the server again on a new core), then set `GATE_AGENT_TOKEN` in the agent's `.env` to the new token and run `sudo docker compose up -d`.
 

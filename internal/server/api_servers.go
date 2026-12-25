@@ -33,6 +33,12 @@ func (s *Server) nodeAPI(w http.ResponseWriter, r *http.Request, u store.User) {
 		s.node.ServeHTTP(w, r2)
 		return
 	}
+	// The core pushes its own thresholds to agents and sends their alerts itself.
+	if rest := r.PathValue("rest"); (r.Method == http.MethodPut && rest == "alerts/settings") ||
+		(r.Method == http.MethodPost && rest == "alerts/test") {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": "alerts for every server are set on the core's own Alerts page"})
+		return
+	}
 	s.fleet.Proxy(w, r2, sid, u.Name)
 }
 

@@ -557,7 +557,19 @@ export function alerts(root, app) {
     eventsBox.replaceChildren(a.events.length
       ? h("div", { class: "stack" }, a.events.map(e => h("div", {}, h("div", { class: "row" }, e.state === "firing" ? badge("critical", "Fired") : badge("good", "Resolved"), h("span", { class: "muted small" }, new Date(e.t).toLocaleString())), h("div", { class: "small" }, e.message))))
       : empty("No events yet", "Alerts that fire or resolve show up here."));
-    if (!built) { built = true; buildForm(a.settings); }
+    if (!built) { built = true; current.id === "local" ? buildForm(a.settings) : showManaged(a.settings); }
+  }
+
+  // An agent finds its problems with the core's thresholds; the core sends the alerts.
+  function showManaged(s) {
+    const lim = (v, unit = "%") => v > 0 ? `${v}${unit}` : "Off";
+    formBox.replaceChildren(h("div", { class: "form" },
+      h("div", { class: "card-head" }, h("h2", {}, "When to alert")),
+      h("p", {}, "The core watches this server and sends its alerts through the core's webhook and email. It also tells you when this server stops answering."),
+      h("div", { class: "stack small" },
+        h("div", {}, `CPU above ${lim(s.cpuPct)}, memory above ${lim(s.memPct)}, disk above ${lim(s.diskPct)}, for ${s.forMinutes} min`),
+        h("div", {}, `Containers: ${s.containerDown ? "on" : "off"} · Certificates: ${s.certDays > 0 ? `within ${s.certDays} days` : "off"}`)),
+      h("div", { class: "form-actions" }, h("a", { class: "btn", href: "#/local/alerts" }, "Change on the core"))));
   }
 
   function buildForm(s) {
@@ -580,6 +592,7 @@ export function alerts(root, app) {
     }) }, "Send test alert");
     const form = h("form", { class: "form" },
       h("div", { class: "card-head" }, h("h2", {}, "When to alert")),
+      h("p", { class: "muted small" }, "These apply to every server. The core sends the alerts for all of them, and tells you when one stops answering."),
       h("div", { class: "grid grid-4" }, field("CPU above (%)", f.cpuPct), field("Memory above (%)", f.memPct), field("Disk above (%)", f.diskPct), field("For (minutes)", f.forMinutes)),
       check("A container crashes, restart-loops or turns unhealthy", f.containerDown, "Containers you stop from the gate don't count."),
       h("div", { class: "grid grid-4" }, field("Certificate expires within (days)", f.certDays), field("Repeat at most every (minutes)", f.cooldownMin)),

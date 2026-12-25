@@ -1,6 +1,7 @@
 import { h } from "./dom.js";
 import { createChart } from "./chart.js";
 import { api, bytes, rate, pct, ago, badge, empty, meter, poll } from "./lib.js";
+import { peaksCard } from "./peaks.js";
 
 // ---- Dashboard: every server at once, with history charts that compare them ------
 
@@ -105,6 +106,7 @@ export function dashboard(root, app) {
   const chartGrid = h("div", { class: "grid grid-charts" });
   const chartsEmpty = h("div", { class: "card", hidden: true });
   const rangeSeg = segmented(RANGES, range, v => { range = v; loadCharts(); });
+  const peaks = peaksCard(() => list, isOnline);
 
   root.append(h("div", { class: "page" },
     h("div", { class: "page-head" }, h("h1", {}, "Dashboard"), h("span", { class: "sub" }, "Every server's resources, side by side")),
@@ -112,6 +114,7 @@ export function dashboard(root, app) {
     h("div", { class: "card" },
       h("div", { class: "card-head" }, h("h2", {}, "Right now"), h("span", { class: "sub small" }, "Select a column heading to sort")),
       h("div", { class: "table-wrap" }, h("table", { class: "compare" }, thead, tableBody))),
+    peaks.el,
     h("div", { class: "card-head", style: "margin: 8px 0 0" }, h("h2", {}, "Compare over time"), h("span", { class: "spacer" }), rangeSeg),
     h("div", { class: "row" }, picker, pickerNote),
     chartsEmpty, chartGrid));
@@ -127,7 +130,10 @@ export function dashboard(root, app) {
     renderTable();
     renderPicker();
     if (chartKey !== selectionKey()) loadCharts();
+    const pk = list.map(s => `${s.id}:${isOnline(s)}`).join(",");
+    if (pk !== peaksKey) { peaksKey = pk; peaks.refresh(); }
   }
+  let peaksKey = null;
 
   function reconcileSlots() {
     const ids = new Set(list.map(s => s.id));
@@ -330,7 +336,10 @@ export function dashboard(root, app) {
 
   const s1 = poll(load, 15000);
   const s2 = poll(() => list.length ? loadCharts() : null, 30000);
-  return () => { s1(); s2(); loadSeq++; charts.forEach(c => c.chart.destroy()); };
+  // Peaks change at most once a sample; a minute keeps them fresh enough. The
+  // first load comes from load(), once the server list is in.
+  const s3 = poll(() => list.length ? peaks.refresh() : null, 60000);
+  return () => { s1(); s2(); s3(); loadSeq++; peaks.destroy(); charts.forEach(c => c.chart.destroy()); };
 }
 
 function loadSlots() {

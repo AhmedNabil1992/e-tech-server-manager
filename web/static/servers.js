@@ -1,5 +1,5 @@
 import { h, icon } from "./dom.js";
-import { api, bytes, pct, ago, toast, fail, busy, confirmDialog, drawer, badge, empty, field, meter, poll } from "./lib.js";
+import { api, bytes, pct, ago, toast, fail, busy, confirmDialog, drawer, badge, empty, field, meter, poll, setAuthLost } from "./lib.js";
 
 // ---- Servers: the core's own server and every agent it controls ----------------
 
@@ -13,17 +13,157 @@ function stateBadge(s) {
 export function servers(root, app) {
   const body = h("div", {});
   const add = h("button", { class: "primary", type: "button", onclick: () => editServer(null, load) }, icon("plus"), "Add server");
+  const checkBtn = h("button", { type: "button", onclick: e => busy(e.currentTarget, checkAll) }, "Check for updates");
+  const allBtn = h("button", { type: "button", hidden: true, onclick: e => busy(e.currentTarget, updateAll) });
   root.append(h("div", { class: "page" },
-    h("div", { class: "page-head" }, h("h1", {}, "Servers"), h("span", { class: "sub" }, "This core and every server it controls"), h("span", { class: "spacer" }), add),
+    h("div", { class: "page-head" }, h("h1", {}, "Servers"), h("span", { class: "sub" }, "This core and every server it controls"), h("span", { class: "spacer" }),
+      checkBtn, allBtn, add),
     body));
+
+  let list = [], coreVersion = "", alive = true, firstLoad = true;
+  // Per server: the node's own update state (GET /update), and what this page is doing.
+  const upd = {}, tracking = {};
 
   async function load() {
     const r = await api.get("/api/servers");
-    render(r.servers, r.version);
+    list = r.servers; coreVersion = r.version;
+    render();
     app.refreshServers();
+    if (firstLoad) { firstLoad = false; await Promise.all(list.filter(online).map(fetchUpdate)); render(); }
   }
 
-  function render(list, coreVersion) {
+  const online = s => s.local || s.status.online;
+  const updPath = s => `/api/s/${encodeURIComponent(s.id)}/update`;
+
+  async function fetchUpdate(s) {
+    try { upd[s.id] = await api.get(updPath(s)); } catch { delete upd[s.id]; }
+  }
+
+  // ---- updates --------------------------------------------------------------------
+
+  async function checkAll() {
+    const targets = list.filter(online);
+    await Promise.all(targets.map(async s => {
+      try { upd[s.id] = await api.post(updPath(s), { action: "check" }); }
+      catch (e) { if (e.status !== 409) { upd[s.id] = { state: "failed", message: e.message }; } }
+      render();
+      for (let i = 0; i < 300 && alive && upd[s.id]?.state === "checking"; i++) {
+        await sleep(2000);
+        await fetchUpdate(s);
+        render();
+      }
+    }));
+    const n = targets.filter(s => upd[s.id]?.state === "available").length;
+    const failed = targets.filter(s => upd[s.id]?.state === "failed").length;
+    toast(n ? `${n} server${n > 1 ? "s have" : " has"} an update ready` : failed ? "Some servers could not check: see the Version column" : "Every server runs the newest image",
+      failed && !n ? "error" : "ok");
+  }
+
+  async function updateAll() {
+    const agents = list.filter(s => !s.local && online(s) && upd[s.id]?.state === "available");
+    const core = list.find(s => s.local && upd[s.id]?.state === "available");
+    const names = [...agents, ...(core ? [core] : [])].map(s => s.name).join(", ");
+    if (!await confirmDialog({ title: "Update every server?", confirm: "Update all",
+      body: `In turn: ${names}. Each one restarts on the new image and is unreachable for about a minute; websites keep running. ` +
+        `The core goes last${core ? ": the panel then reloads and you sign in again" : ""}. If a server's new version does not start, its previous version is put back and the rest wait.` })) return;
+    for (const s of agents) {
+      if (!await updateOne(s, false)) { toast(`Stopped: ${s.name} did not update, so the others were left as they are`, "error"); return; }
+    }
+    if (core) await updateOne(core, false);
+  }
+
+  // updateOne installs the update on one server and follows it until the node is back.
+  async function updateOne(s, ask = true) {
+    if (ask && !await confirmDialog({ title: `Update ${s.name}?`, confirm: "Update",
+      body: s.local
+        ? "The core downloads the newest image and restarts on it. The panel is unavailable for about a minute, then reloads: sign in again. Websites keep running. If the new version does not start, the previous one is put back."
+        : `${s.name} downloads the newest image and restarts its agent on it. It is unreachable for about a minute; its websites keep running. If the new version does not start, the previous one is put back.` })) return false;
+    tracking[s.id] = "Downloading the newest image…";
+    render();
+    // Once the core restarts, its sign-ins are gone: reload, so the sign-in page and
+    // everything after it come from the new version.
+    const prevAuthLost = s.local ? setAuthLost(() => location.reload()) : null;
+    try {
+      try { upd[s.id] = await api.post(updPath(s), { action: "apply" }); }
+      catch (e) { if (e.status !== 409) throw e; }
+      let sawRestart = false, idleSince = 0;
+      for (let i = 0; alive && i < 240; i++) {
+        await sleep(2500);
+        let v;
+        try {
+          v = s.local ? await localUpdate() : await api.get(updPath(s));
+        } catch (e) {
+          if (e.lostSession) { location.reload(); return true; } // the core restarted: its sign-ins are gone
+          sawRestart = true; tracking[s.id] = "Restarting…"; render();
+          continue;
+        }
+        upd[s.id] = v;
+        if (v.state === "checking") tracking[s.id] = "Downloading the newest image…";
+        else if (v.state === "restarting") { sawRestart = true; tracking[s.id] = "Restarting…"; }
+        else if (v.state === "up-to-date" && !sawRestart) { toast(`${s.name} already runs the newest image`); return true; }
+        else if (v.state === "failed") { toast(`${s.name}: ${v.message}`, "error"); return false; }
+        else if (v.state === "" && sawRestart) {
+          // A fresh process answers. Its result comes once the helper has finished.
+          if (v.last) return finished(s, v);
+          idleSince ||= Date.now();
+          tracking[s.id] = "Finishing…";
+          if (Date.now() - idleSince > 180000) { toast(`${s.name} is back on ${v.version}`); return true; }
+        }
+        render();
+      }
+      toast(`${s.name} has not come back after 10 minutes: check it on the server with docker ps`, "error");
+      return false;
+    } catch (e) {
+      fail(e);
+      return false;
+    } finally {
+      if (prevAuthLost) setAuthLost(prevAuthLost);
+      delete tracking[s.id];
+      if (alive) { await load().catch(() => {}); render(); }
+    }
+  }
+
+  function finished(s, v) {
+    if (!v.last.ok) { toast(`${s.name} did not update: ${v.last.message}`, "error"); return false; }
+    if (s.local) {
+      toast(`The core now runs ${v.version}. Reloading…`);
+      setTimeout(() => location.reload(), 1500);
+    } else {
+      toast(`${s.name} now runs ${v.version}`);
+    }
+    return true;
+  }
+
+  // The core's own update state, read without the panel's sign-in handling: once the
+  // core has restarted, every session is gone and the answer is 401.
+  async function localUpdate() {
+    const res = await fetch("/api/s/local/update", { credentials: "same-origin" });
+    if (res.status === 401) throw Object.assign(new Error("signed out"), { lostSession: true });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return res.json();
+  }
+
+  function updateCell(s) {
+    if (tracking[s.id]) return h("div", { class: "cell-sub" }, tracking[s.id]);
+    const u = upd[s.id];
+    if (!u) return null;
+    const recent = (t, hours) => t && Date.now() - Date.parse(t) < hours * 3600000;
+    switch (u.state) {
+      case "checking": return h("div", { class: "cell-sub" }, "Checking…");
+      case "restarting": return h("div", { class: "cell-sub" }, "Restarting…");
+      case "available": return h("div", {}, badge("warning", `${u.latest} ready`));
+      case "up-to-date": return h("div", { class: "cell-sub" }, "Up to date");
+      case "failed": return h("div", { class: "error-text" }, u.message);
+    }
+    if (u.last && !u.last.ok && recent(u.last.at, 72)) {
+      return h("div", {}, h("div", { class: "error-text" }, "Last update failed"),
+        h("button", { class: "ghost sm", type: "button", onclick: () => showUpdateLog(s, u.last) }, "Details"));
+    }
+    if (u.last?.ok && recent(u.last.at, 24)) return h("div", { class: "cell-sub" }, `updated ${ago(u.last.at)}`);
+    return null;
+  }
+
+  function render() {
     const rows = list.map(s => {
       const o = s.status.overview ? safeParse(s.status.overview) : null;
       const x = o?.host;
@@ -42,9 +182,11 @@ export function servers(root, app) {
         h("td", { class: "num" }, x && x.diskTotal ? meterCell(x.diskPct, pct(x.diskPct), 75, 85) : "–"),
         h("td", {}, o ? `${o.containers.running}/${o.containers.total}` : "–",
           o?.alerts?.length ? h("div", {}, badge("critical", `${o.alerts.length} alert${o.alerts.length > 1 ? "s" : ""}`)) : null),
-        h("td", {}, s.status.version || "–", versionWarn ? h("div", { class: "cell-sub" }, `core is ${coreVersion}`) : null),
+        h("td", {}, s.status.version || "–", versionWarn ? h("div", { class: "cell-sub" }, `core is ${coreVersion}`) : null, updateCell(s)),
         h("td", {}, h("div", { class: "actions" },
           h("button", { class: "ghost sm", type: "button", onclick: () => { location.hash = `#/${encodeURIComponent(s.id)}/overview`; } }, "Open"),
+          online(s) ? h("button", { class: "ghost sm", type: "button", "aria-label": `Update ${s.name}`, disabled: tracking[s.id] ? true : null,
+            onclick: e => busy(e.currentTarget, () => updateOne(s)) }, "Update") : null,
           s.local ? null : act("Install command", () => showToken(s, "get")),
           s.local ? null : act("Edit", () => editServer(s, load)),
           s.local ? null : act("New token", () => newToken(s)),
@@ -57,6 +199,11 @@ export function servers(root, app) {
     body.replaceChildren(table, list.length === 1 ? h("div", { class: "card" }, empty("No other servers yet",
       "Add a server here to get its token and install command. Run that command on the server: it installs mg-server-gate-agent, which only lets this core in.", add.cloneNode(true))) : "");
     body.querySelector(".empty button")?.addEventListener("click", () => editServer(null, load));
+    const ready = list.filter(s => online(s) && upd[s.id]?.state === "available").length;
+    allBtn.hidden = ready < 1;
+    allBtn.textContent = `Update all (${ready})`;
+    allBtn.disabled = Object.keys(tracking).length > 0;
+    checkBtn.disabled = Object.keys(tracking).length > 0;
   }
 
   async function newToken(s) {
@@ -71,7 +218,18 @@ export function servers(root, app) {
     load();
   }
 
-  return poll(load, 15000);
+  const stop = poll(load, 15000);
+  return () => { alive = false; stop(); };
+}
+
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+function showUpdateLog(s, last) {
+  drawer(`Last update of ${s.name}`,
+    h("div", { class: "callout critical" }, h("p", {}, last.message)),
+    h("p", { class: "muted small" }, last.at ? `Ended ${new Date(last.at).toLocaleString()}. ` : "",
+      "The previous version was put back. The update helper's log:"),
+    h("pre", { class: "out", tabindex: "0" }, last.log || "(empty)"));
 }
 
 function safeParse(v) {

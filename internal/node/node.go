@@ -33,6 +33,7 @@ type Node struct {
 	started time.Time
 	selfID  string
 	version string
+	upd     updater
 }
 
 type Deps struct {
@@ -50,6 +51,7 @@ func New(ctx context.Context, d Deps) *Node {
 	n := &Node{cfg: d.Config, st: d.Store, dc: d.Docker, ng: d.Nginx, col: d.Metrics, certs: d.Certs,
 		al: d.Alerts, bg: ctx, started: time.Now(), version: d.Version}
 	n.selfID, _ = os.Hostname()
+	go n.collectUpdate()
 	return n
 }
 
@@ -61,6 +63,7 @@ func (s *Node) Handler() http.Handler {
 	m.HandleFunc("GET /overview", s.getOverview)
 	m.HandleFunc("GET /metrics/host", s.getHostMetrics)
 	m.HandleFunc("GET /metrics/container/{name}", s.getContainerMetrics)
+	m.HandleFunc("GET /metrics/peaks", s.getPeaks)
 
 	// docker
 	m.HandleFunc("GET /containers", s.getContainers)
@@ -92,6 +95,10 @@ func (s *Node) Handler() http.Handler {
 	m.HandleFunc("GET /alerts", s.getAlerts)
 	m.HandleFunc("PUT /alerts/settings", s.putAlertSettings)
 	m.HandleFunc("POST /alerts/test", s.postAlertTest)
+
+	// updating this node's own container
+	m.HandleFunc("GET /update", s.getUpdate)
+	m.HandleFunc("POST /update", s.postUpdate)
 	return m
 }
 

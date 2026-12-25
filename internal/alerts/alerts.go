@@ -197,12 +197,24 @@ func (m *Manager) record(e Event) {
 	}
 }
 
-// Notify sends one event to every configured channel.
+// Notify sends one event about this server to every configured channel.
 func Notify(ctx context.Context, a store.AlertSettings, e Event) error {
 	host := "server"
 	if h, err := hostnameOf(); err == nil {
 		host = h
 	}
+	return NotifyAs(ctx, a, host, e)
+}
+
+// Thresholds is a without its webhook and email: what the core gives its agents,
+// which find problems with it but leave telling anyone to the core.
+func Thresholds(a store.AlertSettings) store.AlertSettings {
+	return store.AlertSettings{CPUPct: a.CPUPct, MemPct: a.MemPct, DiskPct: a.DiskPct, ForMinutes: a.ForMinutes,
+		ContainerDown: a.ContainerDown, CertDays: a.CertDays, CooldownMin: a.CooldownMin}
+}
+
+// NotifyAs sends one event about the named server to every configured channel.
+func NotifyAs(ctx context.Context, a store.AlertSettings, host string, e Event) error {
 	icon := "🔴"
 	if e.State == "resolved" {
 		icon = "✅"

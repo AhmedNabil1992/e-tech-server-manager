@@ -1,0 +1,149 @@
+package fleet
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net"
+	"net/http"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"servergate/internal/agent"
+	"servergate/internal/alerts"
+	"servergate/internal/link"
+	"servergate/internal/store"
+)
+
+type sent struct {
+	mu  sync.Mutex
+	got []string // "host|state|message"
+}
+
+func (s *sent) add(host string, e alerts.Event) {
+	s.mu.Lock()
+	s.got = append(s.got, host+"|"+e.State+"|"+e.Message)
+	s.mu.Unlock()
+}
+
+func (s *sent) wait(t *testing.T, n int) []string {
+	t.Helper()
+	for range 100 {
+		s.mu.Lock()
+		if len(s.got) >= n {
+			out := s.got
+			s.got = nil
+			s.mu.Unlock()
+			return out
+		}
+		s.mu.Unlock()
+		time.Sleep(10 * time.Millisecond)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	t.Fatalf("wanted %d notifications, got %v", n, s.got)
+	return nil
+}
+
+func TestCoreRelaysAgentAlerts(t *testing.T) {
+	dir := t.TempDir()
+	cst, _ := store.Open(filepath.Join(dir, "core.json"))
+	if err := cst.Update(func(s *store.State) error {
+		s.Alerts = store.DefaultAlerts()
+		s.Alerts.CPUPct, s.Alerts.ForMinutes, s.Alerts.WebhookURL = 70, 2, "https://hooks.example/x"
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	core, _ := New(cst, "test")
+	out := &sent{}
+	core.relay.notify = func(_ context.Context, a store.AlertSettings, host string, e alerts.Event) error {
+		if a.WebhookURL == "" {
+			t.Error("notified without the core's channels")
+		}
+		out.add(host, e)
+		return nil
+	}
+	now := time.Now()
+	core.relay.now = func() time.Time { return now }
+
+	ln, _ := net.Listen("tcp", "127.0.0.1:0")
+	a := store.Agent{ID: "srv1", Name: "web-1", Address: "127.0.0.1", Port: ln.Addr().(*net.TCPAddr).Port, Secret: NewSecret()}
+	_ = cst.Update(func(s *store.State) error { s.Servers = append(s.Servers, a); return nil })
+	tok, _ := link.ParseToken(core.Token(a))
+	ast, _ := store.Open(filepath.Join(dir, "agent.json"))
+	allow, _ := agent.NewAllowlist([]string{"127.0.0.1"})
+
+	var mu sync.Mutex
+	firing := `[{"key":"host.cpu","since":"2026-01-01T00:00:00Z","message":"CPU averaged 95%"}]`
+	var pushed store.AlertSettings
+	pushes := 0
+	api := http.NewServeMux()
+	api.HandleFunc("GET /overview", func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		io.WriteString(w, `{"host":{"hostname":"h"},"gate":{"version":"test"},"alerts":`+firing+`}`)
+	})
+	api.HandleFunc("PUT /alerts/settings", func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		pushes++
+		_ = json.NewDecoder(r.Body).Decode(&pushed)
+		io.WriteString(w, `{"ok":true}`)
+	})
+	as := &agent.Server{Token: tok, Allow: allow, Node: api, Version: "test", Hostname: func() string { return "h" }}
+	if err := as.LoadCert(ast); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	go as.Serve(ctx, ln)
+
+	core.pollAll(context.Background())
+	mu.Lock()
+	if pushes != 1 || pushed.CPUPct != 70 || pushed.ForMinutes != 2 || pushed.WebhookURL != "" {
+		t.Fatalf("pushed %d times: %+v", pushes, pushed)
+	}
+	mu.Unlock()
+	if got := out.wait(t, 1); got[0] != "web-1|firing|CPU averaged 95%" {
+		t.Fatalf("first poll sent %v", got)
+	}
+
+	// Nothing new: nothing sent, thresholds not pushed again.
+	core.pollAll(context.Background())
+	time.Sleep(50 * time.Millisecond)
+	if len(out.got) != 0 || pushes != 1 {
+		t.Fatalf("unchanged poll: sent %v, pushes %d", out.got, pushes)
+	}
+
+	// The core's thresholds change: pushed on the next poll.
+	_ = cst.Update(func(s *store.State) error { s.Alerts.MemPct = 50; return nil })
+	mu.Lock()
+	firing = `[]`
+	mu.Unlock()
+	core.pollAll(context.Background())
+	if got := out.wait(t, 1); got[0] != "web-1|resolved|Resolved: CPU averaged 95%" {
+		t.Fatalf("resolve sent %v", got)
+	}
+	if pushes != 2 || pushed.MemPct != 50 {
+		t.Fatalf("new thresholds not pushed: %d %+v", pushes, pushed)
+	}
+
+	// The agent stops answering: an alert once it has been down for ForMinutes.
+	cancel()
+	ln.Close()
+	core.pollAll(context.Background())
+	now = now.Add(time.Minute)
+	core.pollAll(context.Background())
+	time.Sleep(50 * time.Millisecond)
+	if len(out.got) != 0 {
+		t.Fatalf("down alert too early: %v", out.got)
+	}
+	now = now.Add(2 * time.Minute)
+	core.pollAll(context.Background())
+	if got := out.wait(t, 1); !strings.HasPrefix(got[0], "web-1|firing|web-1 has not answered for 3m0s") {
+		t.Fatalf("down alert: %v", got)
+	}
+}

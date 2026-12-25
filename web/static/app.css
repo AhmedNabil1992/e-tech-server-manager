@@ -365,3 +365,12 @@ dialog.modal p { margin: 0; color: var(--text-2); }
 .loading { opacity: 0.55; transition: opacity 0.15s; }
 
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+
+/* ---- peak usage ------------------------------------------------------------------ */
+.peaks td.peak { min-width: 160px; vertical-align: top; }
+.peaks td { vertical-align: top; }
+.peaks .top { margin-top: 2px; }
+.peaks .top .mono, .procs .mono { font-size: 12px; overflow-wrap: anywhere; }
+.peak-list td { vertical-align: top; }
+.procs { margin: 0; padding-left: 18px; display: grid; gap: 4px; }
+.procs .cell-sub { max-width: 52ch; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

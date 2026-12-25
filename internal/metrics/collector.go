@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"sync"
 	"time"
@@ -137,6 +138,7 @@ type ctrPrev struct {
 type Collector struct {
 	mu         sync.RWMutex
 	host       *HostReader
+	procs      *ProcReader // used only by Run's goroutine
 	dc         *docker.Client
 	interval   time.Duration
 	path       string
@@ -149,6 +151,7 @@ type Collector struct {
 	prev       map[string]ctrPrev
 	containers []docker.Container
 	listErr    error
+	peaks      Peaks
 	// OnSample runs after each host sample, outside the lock (alerts hook in here).
 	OnSample func()
 }
@@ -156,7 +159,8 @@ type Collector struct {
 func NewCollector(h *HostReader, dc *docker.Client, interval time.Duration, path string) *Collector {
 	recent := int(time.Hour / interval)
 	return &Collector{
-		host: h, dc: dc, interval: interval, path: path,
+		host: h, procs: NewProcReader(h.proc), dc: dc, interval: interval, path: path,
+		peaks:      newPeaks(),
 		hostRecent: Series{Cap: recent},
 		hostLong:   Series{Cap: 7 * 24 * 3600 / bucket},
 		ctrs:       map[string]*ctrHist{},
@@ -197,13 +201,69 @@ func (c *Collector) Run(ctx context.Context) {
 
 func (c *Collector) sampleHost(now time.Time) {
 	s := c.host.Sample(now)
+	procs := c.procs.Sample()
 	p := Point{T: s.T, V: []float64{s.CPU, s.MemPct, float64(s.MemUsed), float64(s.SwapUsed), s.Load1,
 		s.NetRx, s.NetTx, s.DiskRead, s.DiskWrite, s.DiskPct}}
 	c.mu.Lock()
 	c.latest = s
 	c.hostRecent.Add(p)
 	c.hostAgg.add(p, &c.hostLong)
+	need := c.peaks.beats(s.T, map[string]float64{"cpu": s.CPU, "mem": s.MemPct, "netRx": s.NetRx, "netTx": s.NetTx})
+	var names map[string]string
+	var ctrs []CtrUse
+	if len(need) > 0 {
+		names = make(map[string]string, len(c.containers))
+		for _, ct := range c.containers {
+			names[ct.ID] = ct.Name()
+		}
+		for _, cs := range c.latestCtr {
+			ctrs = append(ctrs, CtrUse{Name: cs.Name, CPU: cs.CPU, Mem: cs.Mem, NetRx: cs.NetRx, NetTx: cs.NetTx})
+		}
+	}
 	c.mu.Unlock()
+	if len(need) == 0 {
+		return
+	}
+	// A new peak: note what was using the resource. Command lines and cgroups are
+	// read only here, for the few processes that make the list.
+	found := make(map[string]Peak, len(need))
+	for _, m := range need {
+		pk := Peak{T: s.T}
+		switch m {
+		case "cpu":
+			pk.V = s.CPU
+			pk.Procs = c.procs.Top(procs, topN, func(p ProcUse) float64 { return p.CPU }, names)
+		case "mem":
+			pk.V, pk.Bytes = s.MemPct, s.MemUsed
+			pk.Procs = c.procs.Top(procs, topN, func(p ProcUse) float64 { return float64(p.Mem) }, names)
+		case "netRx":
+			pk.V = s.NetRx
+			pk.Containers = topCtrs(ctrs, func(x CtrUse) float64 { return x.NetRx })
+		case "netTx":
+			pk.V = s.NetTx
+			pk.Containers = topCtrs(ctrs, func(x CtrUse) float64 { return x.NetTx })
+		}
+		found[m] = pk
+	}
+	c.mu.Lock()
+	for m, pk := range found {
+		c.peaks.record(m, pk)
+	}
+	c.mu.Unlock()
+}
+
+func topCtrs(all []CtrUse, key func(CtrUse) float64) []CtrUse {
+	var s []CtrUse
+	for _, x := range all {
+		if key(x) > 0 {
+			s = append(s, x)
+		}
+	}
+	sort.Slice(s, func(i, j int) bool { return key(s[i]) > key(s[j]) })
+	if len(s) > topN {
+		s = s[:topN]
+	}
+	return s
 }
 
 func (c *Collector) refreshList(ctx context.Context) []docker.Container {
@@ -359,6 +419,13 @@ func (c *Collector) ContainerHistory(name string, d time.Duration) []Point {
 	return h.Long.Since(since)
 }
 
+// PeakList returns, per metric, up to n of the highest peaks within d.
+func (c *Collector) PeakList(d time.Duration, n int) map[string][]Peak {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.peaks.Top(d, n)
+}
+
 // HostAvg averages one host field over the last d of full-resolution samples.
 func (c *Collector) HostAvg(field int, d time.Duration) (float64, bool) {
 	since := time.Now().Add(-d).Unix()
@@ -387,11 +454,12 @@ type saved struct {
 	HostLong   Series              `json:"hostLong"`
 	HostAgg    agg                 `json:"hostAgg"`
 	Ctrs       map[string]*ctrHist `json:"ctrs"`
+	Peaks      *Peaks              `json:"peaks,omitempty"`
 }
 
 func (c *Collector) save() {
 	c.mu.RLock()
-	b, err := json.Marshal(saved{c.hostRecent, c.hostLong, c.hostAgg, c.ctrs})
+	b, err := json.Marshal(saved{c.hostRecent, c.hostLong, c.hostAgg, c.ctrs, &c.peaks})
 	c.mu.RUnlock()
 	if err != nil {
 		log.Printf("metrics: encode: %v", err)
@@ -440,6 +508,9 @@ func (c *Collector) load() {
 	c.hostRecent.Pts = trim(s.HostRecent.Pts, c.hostRecent.Cap)
 	c.hostLong.Pts = trim(s.HostLong.Pts, c.hostLong.Cap)
 	c.hostAgg = s.HostAgg
+	if s.Peaks != nil {
+		c.peaks.restore(*s.Peaks)
+	}
 	for n, h := range s.Ctrs {
 		if h == nil {
 			continue

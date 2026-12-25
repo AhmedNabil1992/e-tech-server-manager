@@ -110,6 +110,10 @@ func TestServersAPI(t *testing.T) {
 	if r := do(h, c, "GET", "/api/s/"+id+"/overview", ""); r.Code != http.StatusServiceUnavailable {
 		t.Fatalf("unlinked agent: %d %s", r.Code, r.Body)
 	}
+	// An agent's alert settings come from the core.
+	if r := do(h, c, "PUT", "/api/s/"+id+"/alerts/settings", `{"cpuPct":50}`); r.Code != http.StatusConflict {
+		t.Fatalf("agent alert settings: %d %s", r.Code, r.Body)
+	}
 	if r := do(h, c, "DELETE", "/api/servers/"+id, ""); r.Code != 200 {
 		t.Fatalf("delete: %d", r.Code)
 	}

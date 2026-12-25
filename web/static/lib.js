@@ -11,7 +11,8 @@ export class ApiError extends Error {
 }
 
 let onAuthLost = () => {};
-export function setAuthLost(fn) { onAuthLost = fn; }
+// Sets what happens when the session is gone; returns the previous handler.
+export function setAuthLost(fn) { const prev = onAuthLost; onAuthLost = fn; return prev; }
 
 async function request(method, path, body, raw) {
   const opts = { method, headers: {}, credentials: "same-origin" };
