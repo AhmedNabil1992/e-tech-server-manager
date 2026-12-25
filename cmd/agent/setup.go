@@ -31,7 +31,7 @@ Get the token in the core: Servers -> Add server.
     -v /var/run/docker.sock:/var/run/docker.sock \
     -v /opt/mg-server-gate-agent:/out \
     ghcr.io/magdyelsayyad/mg-server-gate-agent setup \
-    -token '<token from the core>' -port 7443 -allow '<core IP or domain>'
+    -token '<token from the core>' -port 7443 -allow '<core public IP>'
 
   cd /opt/mg-server-gate-agent && docker compose up -d
 

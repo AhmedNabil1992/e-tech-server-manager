@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"slices"
 	"strings"
 	"time"
@@ -97,23 +98,36 @@ func (in *serverInput) check() (name, addr string, err error) {
 	return name, addr, err
 }
 
-// coreHost guesses the address an agent will see the core come from: the host
-// this page was opened on. The user can change it in the install command.
-func coreHost(r *http.Request) string {
+// corePlaceholder stands in for an address the core cannot find. Agent setup rejects
+// it, so a command copied without filling it in fails at once instead of locking out.
+const corePlaceholder = "<this-core's-public-ip>"
+
+// coreAllow is the -allow value of an install command: the address the core connects
+// from. That is never a domain: the panel's domain may sit behind a proxy such as
+// Cloudflare and resolve to the proxy, which the agent would then let in instead of the
+// core. It is the public IPs on the host's interfaces, else the IP the panel was opened
+// on if that is public (a server behind 1:1 NAT), else a placeholder to fill in.
+func coreAllow(r *http.Request, proc string) string {
+	if ips := hostPublicIPs(proc); len(ips) > 0 {
+		s := make([]string, len(ips))
+		for i, a := range ips {
+			s[i] = a.String()
+		}
+		return strings.Join(s, ",")
+	}
 	h := r.Host
 	if host, _, err := net.SplitHostPort(h); err == nil {
 		h = host
 	}
-	h = strings.Trim(h, "[]")
-	if h == "localhost" || strings.HasPrefix(h, "127.") || h == "::1" {
-		return "<this-core's-public-ip>"
+	if a, err := netip.ParseAddr(strings.Trim(h, "[]")); err == nil && isPublic(a) {
+		return a.Unmap().String()
 	}
-	return h
+	return corePlaceholder
 }
 
 func (s *Server) tokenView(r *http.Request, a store.Agent) map[string]any {
 	tok := s.fleet.Token(a)
-	allow := coreHost(r)
+	allow := coreAllow(r, s.cfg.HostProc)
 	cmd := fmt.Sprintf(`sudo mkdir -p /opt/mg-server-gate-agent
 sudo docker run --rm -it \
   -v /var/run/docker.sock:/var/run/docker.sock \

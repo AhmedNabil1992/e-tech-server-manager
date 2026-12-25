@@ -266,7 +266,9 @@ The core connects to the agent, never the other way round. The agent's port answ
 
 **1. In the core,** open **Servers → Add server**. Enter a name, the new server's IP or domain (where the core will connect), and a port for the agent, for example `7443`. Any port works except 80 and 443. You get a token and an install command.
 
-**2. Check the `-allow` address in that command.** It must be the core's **public IP: the address the core connects from**. The command is pre-filled with the address you opened the panel on. If that was a domain behind Cloudflare's proxy (orange cloud), or an SSH tunnel, replace it with the core server's real public IP. Several entries are comma separated. A domain works too: the agent looks it up again every 5 minutes.
+**2. Check the `-allow` address in that command.** It must be the core's **public IP: the address the core connects from**. The core fills in the public IPs on its own network interfaces. On a server behind 1:1 NAT (AWS, Google Cloud, Azure), the interfaces carry only private addresses, so the core uses the IP you opened the panel on if it's public. Otherwise it leaves `<this-core's-public-ip>`, and you type the IP in the field above the command. To find it, run `curl -4 ifconfig.me` on the core server. Several entries are comma separated.
+
+Use an IP, not a domain. A domain behind Cloudflare's proxy (orange cloud) or any other proxy resolves to the proxy's addresses, not to the core. The agent then refuses the core, and the Servers page says `closed the connection`. A domain works only if it points straight at the core (DNS only, grey cloud). The agent looks it up again every 5 minutes.
 
 **3. On the new server,** with Docker installed, run the command. It looks like this:
 
@@ -282,9 +284,30 @@ sudo docker run --rm -it \
 cd /opt/mg-server-gate-agent && sudo docker compose up -d
 ```
 
-**4. Open the port in the cloud firewall or security group for the core's IP only.** Docker-published ports skip `ufw`, so the agent's allowlist always applies, but a firewall rule is a good second lock. If the server will host websites, open 80 and 443 to everyone, as for the core.
+**4. Open the port in the cloud firewall or security group for the core's IP only.** If the server will host websites, open 80 and 443 to everyone, as for the core. The agent's allowlist always applies, but a firewall rule is a good second lock.
 
-Within about 15 seconds the server shows as **Online** in the core. If it doesn't, the Servers page shows why. Common causes: nothing listening on the port, a firewall dropping the core, or the agent closing the connection because `GATE_AGENT_ALLOW` doesn't match the core's outgoing IP.
+With `ufw`, note that Docker-published ports skip ufw's rules. `ufw allow from <core-ip> to any port 7443` is harmless but does nothing, and other addresses still reach the port. To make the firewall block them, add a rule to Docker's `DOCKER-USER` chain through ufw. Replace `7443` and `203.0.113.10` with your port and the core's IP, and run this once (paste it whole):
+
+```bash
+sudo tee -a /etc/ufw/after.rules > /dev/null <<'EOF'
+
+*filter
+:DOCKER-USER - [0:0]
+-A DOCKER-USER -p tcp -m conntrack --ctorigdstport 7443 --ctdir ORIGINAL ! -s 203.0.113.10 -j DROP
+COMMIT
+EOF
+sudo ufw reload
+sudo iptables -L DOCKER-USER -n -v    # shows the DROP rule
+```
+
+`ufw reload` loads it only while ufw is active (`sudo ufw status`). Before `sudo ufw enable`, run `sudo ufw allow OpenSSH` so you don't lock yourself out.
+
+Within about 15 seconds the server shows as **Online** in the core. If it doesn't, the Servers page shows why:
+
+- **Timed out:** nothing is listening on the port, or a firewall drops the core.
+- **Closed the connection:** the agent refused the core. Run `cd /opt/mg-server-gate-agent && sudo docker compose logs --tail 20` on the agent.
+  - `refused N connection(s) from addresses not in GATE_AGENT_ALLOW (latest X.X.X.X)`: the core connects from `X.X.X.X`. Put that IP in `.env`, for example `sudo sed -i 's/^GATE_AGENT_ALLOW=.*/GATE_AGENT_ALLOW=X.X.X.X/' .env`, then run `sudo docker compose up -d`. Check `grep GATE_AGENT_ALLOW .env` too: a domain there is the usual cause (see step 2).
+  - No `refused` line: the token is out of date. Click **New token** in the core and set it as below.
 
 `setup` options:
 
@@ -292,7 +315,7 @@ Within about 15 seconds the server shows as **Online** in the core. If it doesn'
 |---|---|
 | `-token` | The token from the core (required). |
 | `-port` | Host port the core connects to (required, not 80 or 443). |
-| `-allow` | The core's IP, CIDR or domain, comma separated (required). |
+| `-allow` | The core's public IP or CIDR, comma separated (required). A domain only if it isn't behind a proxy. |
 | `-bind` | Host address to publish the port on. Default `0.0.0.0`; give a private IP if the core reaches this server over a private network (VPC, WireGuard). |
 | `-bundled` / `-nginx <name>` | Same as for the core: run the agent's own nginx (`mg-agent-nginx`) on 80/443, or drive an nginx container you already run. Without either, setup picks the container on port 80 if there is one. |
 | `-image`, `-force`, `-dir` | Same as for the core. |
@@ -302,7 +325,7 @@ Within about 15 seconds the server shows as **Online** in the core. If it doesn'
 | Variable | Meaning |
 |---|---|
 | `GATE_AGENT_TOKEN` | The token from the core. Paste a new one here after **New token** in the core. |
-| `GATE_AGENT_ALLOW` | The only addresses allowed to connect: the core's IPs, CIDRs or domains. |
+| `GATE_AGENT_ALLOW` | The only addresses allowed to connect: the core's public IPs or CIDRs (a domain only if it isn't behind a proxy). |
 | `GATE_AGENT_BIND` / `GATE_AGENT_PORT` | Where the control port is published on the host. |
 | `GATE_IMAGE`, `COMPOSE_PROFILES`, `GATE_NGINX_CONTAINER`, `GATE_ACME_*`, `GATE_SAMPLE_INTERVAL`, `GATE_HTTP_PORT`, `GATE_HTTPS_PORT` | Same meaning as for the core. |
 
