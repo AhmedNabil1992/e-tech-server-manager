@@ -72,6 +72,12 @@ func (s *Node) getPeaks(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"range": d.Seconds(), "peaks": s.col.PeakList(d, n)})
 }
 
+// deletePeaks clears the recorded peaks; recording starts again with the next sample.
+func (s *Node) deletePeaks(w http.ResponseWriter, r *http.Request) {
+	s.col.ClearPeaks()
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
 // ---- nginx ------------------------------------------------------------------
 
 func (s *Node) getNginxStatus(w http.ResponseWriter, r *http.Request) {

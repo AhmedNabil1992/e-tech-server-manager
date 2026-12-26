@@ -426,6 +426,15 @@ func (c *Collector) PeakList(d time.Duration, n int) map[string][]Peak {
 	return c.peaks.Top(d, n)
 }
 
+// ClearPeaks forgets every recorded peak, so recording starts over from now.
+// It saves at once so a restart does not bring the old peaks back.
+func (c *Collector) ClearPeaks() {
+	c.mu.Lock()
+	c.peaks = newPeaks()
+	c.mu.Unlock()
+	c.save()
+}
+
 // HostAvg averages one host field over the last d of full-resolution samples.
 func (c *Collector) HostAvg(field int, d time.Duration) (float64, bool) {
 	since := time.Now().Add(-d).Unix()

@@ -1,5 +1,5 @@
 import { h } from "./dom.js";
-import { api, ApiError, bytes, rate, pct, ago, drawer, empty } from "./lib.js";
+import { api, ApiError, bytes, rate, pct, ago, drawer, empty, toast, fail, busy, confirmDialog } from "./lib.js";
 
 // ---- Peak usage: the busiest moments per server, and what was busy then ----------
 
@@ -22,14 +22,15 @@ export function peaksCard(servers, isOnline) {
   const body = h("tbody", {});
   const note = h("p", { class: "muted small", style: "margin: 8px 0 0" },
     "CPU and memory list the processes using the most at the peak; network lists containers, since Linux keeps no per-process traffic counters. ",
-    "Peaks are recorded from the moment a server runs this version.");
+    "Peaks are recorded from the moment a server runs this version, or since they were last cleared.");
   const seg = h("div", { class: "seg", role: "group", "aria-label": "Peak range" });
   const renderSeg = () => seg.replaceChildren(...PEAK_RANGES.map(([k, label]) =>
     h("button", { type: "button", "aria-pressed": String(k === range), onclick: () => { range = k; renderSeg(); refresh(); } }, label)));
   renderSeg();
 
   const el = h("div", { class: "card" },
-    h("div", { class: "card-head" }, h("h2", {}, "Peak usage"), h("span", { class: "sub small" }, "Highest moment per resource, and its top consumer"), h("span", { class: "spacer" }), seg),
+    h("div", { class: "card-head" }, h("h2", {}, "Peak usage"), h("span", { class: "sub small" }, "Highest moment per resource, and its top consumer"), h("span", { class: "spacer" }), seg,
+      h("button", { type: "button", class: "ghost sm", onclick: e => clearPeaks(e.currentTarget, servers().filter(isOnline)) }, "Clear peaks")),
     h("div", { class: "table-wrap" }, h("table", { class: "compare peaks" },
       h("thead", {}, h("tr", {}, h("th", {}, "Server"), METRICS.map(m => h("th", {}, m.label)), h("th", {}, ""))), body)),
     note);
@@ -67,9 +68,30 @@ export function peaksCard(servers, isOnline) {
     return "Could not load peaks: " + (e?.message || e);
   }
 
+  // clearPeaks forgets the recorded peaks on the given servers, so recording
+  // starts over from now. Returns whether anything was cleared.
+  async function clearPeaks(btn, list) {
+    if (!list.length) { toast("No server is reporting", "err"); return false; }
+    const names = list.length === 1 ? list[0].name : `all ${list.length} reporting servers`;
+    if (!await confirmDialog({ title: `Clear peaks on ${names}?`, danger: true, confirm: "Clear peaks",
+      body: "Every recorded peak, for all ranges, is deleted. Recording starts again from now." })) return false;
+    return busy(btn, async () => {
+      const res = await Promise.allSettled(list.map(s => api.del(`/api/s/${encodeURIComponent(s.id)}/metrics/peaks`)));
+      const failed = res.map((r, i) => r.status === "rejected" ? [list[i], r.reason] : null).filter(Boolean);
+      refresh();
+      if (!failed.length) { toast(list.length === 1 ? "Peaks cleared" : `Peaks cleared on ${list.length} servers`); return true; }
+      const outdated = failed.some(([, e]) => e instanceof ApiError && e.status === 404);
+      fail(new Error(`Could not clear peaks on ${failed.map(([s]) => s.name).join(", ")}` + (outdated ? " (update the agent to clear peaks)" : "")));
+      return failed.length < list.length;
+    });
+  }
+
   function details(s, d) {
     const label = PEAK_RANGES.find(r => r[0] === range)[1];
-    drawer(`Peaks · ${s.name}`, h("p", { class: "muted" }, `Highest moments in the last ${label}, highest first.`),
+    const dr = drawer(`Peaks · ${s.name}`,
+      h("div", { class: "row", style: "display: flex; gap: 8px; align-items: baseline" },
+        h("p", { class: "muted", style: "margin: 0; flex: 1" }, `Highest moments in the last ${label}, highest first.`),
+        isOnline(s) ? h("button", { type: "button", class: "ghost sm", onclick: async e => { if (await clearPeaks(e.currentTarget, [s])) dr.close(); } }, "Clear peaks") : null),
       METRICS.map(m => h("section", { class: "stack", style: "margin-top: 16px" }, h("h3", {}, m.label), peakTable(m, d[m.key] || []))));
   }
 

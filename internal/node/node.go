@@ -68,6 +68,7 @@ func (s *Node) Handler() http.Handler {
 	m.HandleFunc("GET /metrics/host", s.getHostMetrics)
 	m.HandleFunc("GET /metrics/container/{name}", s.getContainerMetrics)
 	m.HandleFunc("GET /metrics/peaks", s.getPeaks)
+	m.HandleFunc("DELETE /metrics/peaks", s.deletePeaks)
 
 	// docker
 	m.HandleFunc("GET /containers", s.getContainers)
