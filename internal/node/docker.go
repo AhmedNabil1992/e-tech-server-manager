@@ -80,6 +80,9 @@ func (s *Node) views(list []docker.Container, stats map[string]metrics.CtrSample
 	}
 	out := make([]containerView, 0, len(list))
 	for _, c := range list {
+		if c.Labels[docker.LabelDeploy] != "" {
+			continue // deploy runners are shown with their app, under Apps
+		}
 		v := containerView{ID: c.ID, Name: c.Name(), Image: c.Image, State: c.State, Status: c.Status,
 			Health: health(c.Status), Created: c.Created, Project: c.Labels["com.docker.compose.project"],
 			Service: c.Labels["com.docker.compose.service"], Ports: dedupePorts(c.Ports),

@@ -1,0 +1,540 @@
+package server
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"net/http/httptest"
+	"regexp"
+	"slices"
+	"sort"
+	"strings"
+	"time"
+
+	"servergate/internal/alerts"
+	"servergate/internal/auth"
+	"servergate/internal/deploy"
+	"servergate/internal/fleet"
+	"servergate/internal/node"
+	"servergate/internal/store"
+)
+
+// ---- reaching servers for deploys -------------------------------------------------
+
+// nodeCaller calls the node API of the core's own server in process, and of agents
+// through the pinned link.
+type nodeCaller struct{ s *Server }
+
+func (c nodeCaller) Call(ctx context.Context, server, method, path string, body, out any) error {
+	var b []byte
+	if body != nil {
+		var err error
+		if b, err = json.Marshal(body); err != nil {
+			return err
+		}
+	}
+	var status int
+	var resp []byte
+	if server == fleet.LocalID {
+		req := httptest.NewRequestWithContext(ctx, method, path, bytes.NewReader(b))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set(node.UserHeader, "the core")
+		rec := httptest.NewRecorder()
+		c.s.node.ServeHTTP(rec, req)
+		status, resp = rec.Code, rec.Body.Bytes()
+	} else {
+		var err error
+		if status, resp, err = c.s.fleet.Request(ctx, server, method, path, b); err != nil {
+			return err
+		}
+	}
+	if status >= 300 {
+		var e struct {
+			Error string `json:"error"`
+		}
+		if json.Unmarshal(resp, &e) != nil || e.Error == "" {
+			e.Error = fmt.Sprintf("the server answered HTTP %d", status)
+		}
+		return &deploy.CallError{Status: status, Msg: e.Error}
+	}
+	if out != nil {
+		return json.Unmarshal(resp, out)
+	}
+	return nil
+}
+
+func (c nodeCaller) Name(server string) string {
+	if server == fleet.LocalID {
+		return "the core's server"
+	}
+	snap := c.s.st.Snapshot()
+	if a := snap.Server(server); a != nil {
+		return a.Name
+	}
+	return server
+}
+
+// notifyDeploy sends a deploy's outcome through the alert webhook and email.
+func (s *Server) notifyDeploy(server, msg string, ok bool) {
+	settings := s.st.Snapshot().Alerts
+	e := alerts.Event{T: time.Now(), Key: "deploy", State: "firing", Message: msg}
+	if ok {
+		e.State = "resolved"
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		var err error
+		if server == fleet.LocalID {
+			err = alerts.Notify(ctx, settings, e)
+		} else {
+			err = alerts.NotifyAs(ctx, settings, nodeCaller{s}.Name(server), e)
+		}
+		if err != nil {
+			log.Printf("deploy: notify: %v", err)
+		}
+	}()
+}
+
+// ---- views -------------------------------------------------------------------------
+
+type targetView struct {
+	store.AppTarget
+	Name    string `json:"name"`
+	Missing bool   `json:"missing,omitempty"` // the server was removed from the core
+	Queued  string `json:"queued,omitempty"`
+}
+
+type appView struct {
+	ID            string       `json:"id"`
+	Name          string       `json:"name"`
+	Repo          string       `json:"repo"`
+	Branch        string       `json:"branch"`
+	Auth          string       `json:"auth"`
+	KeyPub        string       `json:"keyPub,omitempty"`
+	HasToken      bool         `json:"hasToken,omitempty"`
+	KnownHosts    string       `json:"knownHosts,omitempty"`
+	Dir           string       `json:"dir"`
+	Command       string       `json:"command"`
+	EnvFile       string       `json:"envFile,omitempty"`
+	TimeoutMin    int          `json:"timeoutMin"`
+	WebhookPath   string       `json:"webhookPath"`
+	WebhookSecret string       `json:"webhookSecret"`
+	Poll          bool         `json:"poll"`
+	PollMinutes   int          `json:"pollMinutes"`
+	Head          string       `json:"head,omitempty"`
+	HeadSeen      time.Time    `json:"headSeen,omitzero"`
+	PollError     string       `json:"pollError,omitempty"`
+	Polled        time.Time    `json:"polled,omitzero"`
+	Targets       []targetView `json:"targets"`
+	Created       time.Time    `json:"created"`
+	Updated       time.Time    `json:"updated"`
+}
+
+func (s *Server) appView(snap *store.State, a store.App) appView {
+	v := appView{ID: a.ID, Name: a.Name, Repo: a.Repo, Branch: a.Branch, Auth: a.Auth, KeyPub: a.KeyPub,
+		HasToken: a.Token != "", KnownHosts: a.KnownHosts, Dir: a.Dir, Command: a.Command, EnvFile: a.EnvFile,
+		TimeoutMin: a.TimeoutMin, WebhookPath: "/hooks/" + a.ID, WebhookSecret: a.WebhookSecret, Poll: a.Poll,
+		PollMinutes: a.PollMinutes, Head: a.Head, HeadSeen: a.HeadSeen, PollError: a.PollError, Polled: a.Polled,
+		Created: a.Created, Updated: a.Updated, Targets: []targetView{}}
+	for _, t := range a.Targets {
+		tv := targetView{AppTarget: t, Queued: s.apps.Queued(a.ID, t.Server)}
+		if t.Server == fleet.LocalID {
+			tv.Name = "This server (core)"
+		} else if x := snap.Server(t.Server); x != nil {
+			tv.Name = x.Name
+		} else {
+			tv.Name, tv.Missing = t.Server, true
+		}
+		v.Targets = append(v.Targets, tv)
+	}
+	return v
+}
+
+func (s *Server) getApps(w http.ResponseWriter, r *http.Request, _ store.User) {
+	snap := s.st.Snapshot()
+	out := make([]appView, 0, len(snap.Apps))
+	for _, a := range snap.Apps {
+		out = append(out, s.appView(&snap, a))
+	}
+	sort.Slice(out, func(i, j int) bool { return strings.ToLower(out[i].Name) < strings.ToLower(out[j].Name) })
+	writeJSON(w, http.StatusOK, map[string]any{"apps": out, "runnerImage": s.cfg.RunnerImage})
+}
+
+func (s *Server) getApp(w http.ResponseWriter, r *http.Request, _ store.User) {
+	snap := s.st.Snapshot()
+	a := snap.App(r.PathValue("id"))
+	if a == nil {
+		writeErr(w, http.StatusNotFound, "app not found")
+		return
+	}
+	writeJSON(w, http.StatusOK, s.appView(&snap, *a))
+}
+
+// ---- create, change, delete ---------------------------------------------------------
+
+type appInput struct {
+	Name            string `json:"name"`
+	Repo            string `json:"repo"`
+	Branch          string `json:"branch"`
+	Auth            string `json:"auth"`
+	Token           string `json:"token"` // empty keeps the saved token
+	Dir             string `json:"dir"`
+	Command         string `json:"command"`
+	EnvFile         string `json:"envFile"`
+	TimeoutMin      int    `json:"timeoutMin"`
+	Poll            bool   `json:"poll"`
+	PollMinutes     int    `json:"pollMinutes"`
+	ClearKnownHosts bool   `json:"clearKnownHosts"`
+	Targets         []struct {
+		Server string `json:"server"`
+		Auto   bool   `json:"auto"`
+	} `json:"targets"`
+}
+
+var nameBad = regexp.MustCompile(`[\x00-\x1f<>]`)
+
+func (in *appInput) check(snap *store.State, self string) error {
+	in.Name = strings.TrimSpace(in.Name)
+	if in.Name == "" || len(in.Name) > 64 || nameBad.MatchString(in.Name) {
+		return errors.New("give the app a name of 1-64 characters")
+	}
+	in.Repo = strings.TrimSpace(in.Repo)
+	rem, err := deploy.ParseRemote(in.Repo)
+	if err != nil {
+		return err
+	}
+	in.Branch = strings.TrimSpace(in.Branch)
+	if in.Branch == "" {
+		in.Branch = "master"
+	}
+	if !deploy.ValidBranch(in.Branch) {
+		return fmt.Errorf("%q is not a valid branch name", in.Branch)
+	}
+	switch in.Auth {
+	case "key":
+		if !rem.SSH {
+			return errors.New("a deploy key works with the SSH URL of the repository (git@github.com:owner/repo.git)")
+		}
+	case "token":
+		if rem.SSH {
+			return errors.New("an access token works with the HTTPS URL of the repository (https://github.com/owner/repo.git)")
+		}
+	case "none":
+	default:
+		return errors.New(`access must be "key", "token" or "none"`)
+	}
+	in.Token = strings.TrimSpace(in.Token)
+	if len(in.Token) > 1024 || strings.ContainsAny(in.Token, " \t\r\n") {
+		return errors.New("the token is not valid")
+	}
+	in.Dir = strings.TrimSpace(in.Dir)
+	if err := deploy.CheckDir(in.Dir); err != nil {
+		return err
+	}
+	in.Command = strings.TrimSpace(strings.ReplaceAll(in.Command, "\r\n", "\n"))
+	if in.Command == "" {
+		in.Command = deploy.DefaultCommand
+	}
+	if len(in.Command) > 16<<10 {
+		return errors.New("the deploy command can be at most 16 KB")
+	}
+	if len(in.EnvFile) > 64<<10 {
+		return errors.New("the .env file can be at most 64 KB")
+	}
+	if in.TimeoutMin == 0 {
+		in.TimeoutMin = deploy.DefaultTimeout
+	}
+	if in.TimeoutMin < 1 || in.TimeoutMin > deploy.MaxTimeout {
+		return fmt.Errorf("the time limit must be 1 to %d minutes", deploy.MaxTimeout)
+	}
+	if in.PollMinutes == 0 {
+		in.PollMinutes = 2
+	}
+	if in.PollMinutes < 1 || in.PollMinutes > 1440 {
+		return errors.New("check for new commits every 1 to 1440 minutes")
+	}
+	seen := map[string]bool{}
+	for _, t := range in.Targets {
+		if seen[t.Server] {
+			return errors.New("a server is listed twice")
+		}
+		seen[t.Server] = true
+		if t.Server != fleet.LocalID && snap.Server(t.Server) == nil {
+			return fmt.Errorf("server %q does not exist", t.Server)
+		}
+	}
+	// Two apps in one folder of one server would overwrite each other.
+	for _, o := range snap.Apps {
+		if o.ID == self || o.Dir != in.Dir {
+			continue
+		}
+		for _, t := range o.Targets {
+			if seen[t.Server] {
+				return fmt.Errorf("the app %s already lives in %s on one of these servers: give this one another folder", o.Name, in.Dir)
+			}
+		}
+	}
+	return nil
+}
+
+// apply copies the input onto a, keeping what each server already deployed.
+func (in *appInput) apply(a *store.App) error {
+	a.Name, a.Repo, a.Branch, a.Auth = in.Name, in.Repo, in.Branch, in.Auth
+	a.Dir, a.Command, a.EnvFile, a.TimeoutMin = in.Dir, in.Command, in.EnvFile, in.TimeoutMin
+	a.Poll, a.PollMinutes = in.Poll, in.PollMinutes
+	if in.Token != "" {
+		a.Token = in.Token
+	}
+	if a.Auth != "token" {
+		a.Token = ""
+	} else if a.Token == "" {
+		return errors.New("paste an access token that can read the repository")
+	}
+	if a.Auth == "key" && a.KeyPriv == "" {
+		priv, pub, err := deploy.NewDeployKey("mg-server-gate " + a.Name)
+		if err != nil {
+			return err
+		}
+		a.KeyPriv, a.KeyPub = priv, pub
+	}
+	if in.ClearKnownHosts {
+		a.KnownHosts = ""
+	}
+	targets := make([]store.AppTarget, 0, len(in.Targets))
+	for _, t := range in.Targets {
+		nt := store.AppTarget{Server: t.Server}
+		if old := a.Target(t.Server); old != nil {
+			nt = *old
+		}
+		nt.Auto = t.Auto
+		targets = append(targets, nt)
+	}
+	a.Targets = targets
+	a.Updated = time.Now()
+	return nil
+}
+
+func newAppID() string {
+	const letters = "abcdefghijklmnopqrstuvwxyz0123456789"
+	b := []byte(strings.ToLower(auth.RandomToken(16)))
+	for i := range b {
+		b[i] = letters[int(b[i])%len(letters)]
+	}
+	return string(b[:12])
+}
+
+func (s *Server) checkLater(id string) {
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		_, _ = s.apps.Check(ctx, id)
+	}()
+}
+
+func (s *Server) postApp(w http.ResponseWriter, r *http.Request, u store.User) {
+	var in appInput
+	if err := readJSON(r, &in); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	a := store.App{ID: newAppID(), WebhookSecret: auth.RandomToken(32), Created: time.Now()}
+	if err := s.st.Update(func(st *store.State) error {
+		if err := in.check(st, ""); err != nil {
+			return err
+		}
+		if len(st.Apps) >= 500 {
+			return errors.New("at most 500 apps")
+		}
+		if err := in.apply(&a); err != nil {
+			return err
+		}
+		st.Apps = append(st.Apps, a)
+		return nil
+	}); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	log.Printf("deploy: %s added the app %s (%s)", u.Name, a.Name, a.Repo)
+	s.checkLater(a.ID)
+	snap := s.st.Snapshot()
+	writeJSON(w, http.StatusCreated, s.appView(&snap, *snap.App(a.ID)))
+}
+
+func (s *Server) putApp(w http.ResponseWriter, r *http.Request, u store.User) {
+	id := r.PathValue("id")
+	var in appInput
+	if err := readJSON(r, &in); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	var dropped []string
+	if err := s.st.Update(func(st *store.State) error {
+		a := st.App(id)
+		if a == nil {
+			return errors.New("app not found")
+		}
+		if err := in.check(st, id); err != nil {
+			return err
+		}
+		before := a.Targets
+		repoChanged := a.Repo != in.Repo || a.Branch != in.Branch
+		if err := in.apply(a); err != nil {
+			return err
+		}
+		if repoChanged {
+			a.Head, a.HeadSeen, a.PollError = "", time.Time{}, ""
+		}
+		for _, t := range before {
+			if a.Target(t.Server) == nil {
+				dropped = append(dropped, t.Server)
+			}
+		}
+		return nil
+	}); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	log.Printf("deploy: %s changed the app %s", u.Name, in.Name)
+	s.apps.Forget(id, dropped)
+	s.checkLater(id)
+	snap := s.st.Snapshot()
+	writeJSON(w, http.StatusOK, s.appView(&snap, *snap.App(id)))
+}
+
+func (s *Server) deleteApp(w http.ResponseWriter, r *http.Request, u store.User) {
+	id := r.PathValue("id")
+	var gone store.App
+	if err := s.st.Update(func(st *store.State) error {
+		a := st.App(id)
+		if a == nil {
+			return errors.New("app not found")
+		}
+		gone = *a
+		st.Apps = slices.DeleteFunc(st.Apps, func(x store.App) bool { return x.ID == id })
+		return nil
+	}); err != nil {
+		writeErr(w, http.StatusNotFound, err.Error())
+		return
+	}
+	var servers []string
+	for _, t := range gone.Targets {
+		servers = append(servers, t.Server)
+	}
+	s.apps.Forget(id, servers)
+	log.Printf("deploy: %s removed the app %s", u.Name, gone.Name)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// postAppKey replaces the deploy key: the old one stops working once removed from the repository.
+func (s *Server) postAppKey(w http.ResponseWriter, r *http.Request, u store.User) {
+	id := r.PathValue("id")
+	if err := s.st.Update(func(st *store.State) error {
+		a := st.App(id)
+		if a == nil {
+			return errors.New("app not found")
+		}
+		if a.Auth != "key" {
+			return errors.New("this app does not use a deploy key")
+		}
+		priv, pub, err := deploy.NewDeployKey("mg-server-gate " + a.Name)
+		if err != nil {
+			return err
+		}
+		a.KeyPriv, a.KeyPub, a.Updated = priv, pub, time.Now()
+		return nil
+	}); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	log.Printf("deploy: %s made a new deploy key for app %s", u.Name, id)
+	snap := s.st.Snapshot()
+	writeJSON(w, http.StatusOK, s.appView(&snap, *snap.App(id)))
+}
+
+func (s *Server) postAppSecret(w http.ResponseWriter, r *http.Request, u store.User) {
+	id := r.PathValue("id")
+	if err := s.st.Update(func(st *store.State) error {
+		a := st.App(id)
+		if a == nil {
+			return errors.New("app not found")
+		}
+		a.WebhookSecret, a.Updated = auth.RandomToken(32), time.Now()
+		return nil
+	}); err != nil {
+		writeErr(w, http.StatusNotFound, err.Error())
+		return
+	}
+	log.Printf("deploy: %s made a new webhook secret for app %s", u.Name, id)
+	snap := s.st.Snapshot()
+	writeJSON(w, http.StatusOK, s.appView(&snap, *snap.App(id)))
+}
+
+func (s *Server) postAppCheck(w http.ResponseWriter, r *http.Request, _ store.User) {
+	head, err := s.apps.Check(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "head": head})
+}
+
+var commitRe = regexp.MustCompile(`^[0-9a-f]{7,64}$`)
+
+func (s *Server) postAppDeploy(w http.ResponseWriter, r *http.Request, u store.User) {
+	var in struct {
+		Servers []string `json:"servers"`
+		Commit  string   `json:"commit"`
+	}
+	if err := readJSON(r, &in); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	in.Commit = strings.ToLower(strings.TrimSpace(in.Commit))
+	trigger := "manual"
+	if in.Commit != "" {
+		if !commitRe.MatchString(in.Commit) {
+			writeErr(w, http.StatusBadRequest, "give a commit as its hex hash")
+			return
+		}
+		trigger = "redeploy"
+	}
+	n, err := s.apps.Deploy(r.PathValue("id"), in.Servers, in.Commit, trigger, u.Name)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{"servers": n})
+}
+
+func (s *Server) postAppCancel(w http.ResponseWriter, r *http.Request, _ store.User) {
+	var in struct {
+		Server string `json:"server"`
+	}
+	if err := readJSON(r, &in); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := s.apps.Cancel(r.Context(), r.PathValue("id"), in.Server); err != nil {
+		writeErr(w, http.StatusConflict, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// postHook receives push events from GitHub, GitLab, Gitea or Forgejo. It needs no
+// sign-in and is open past the IP allowlist: the app's secret signs every delivery.
+func (s *Server) postHook(w http.ResponseWriter, r *http.Request) {
+	body, err := io.ReadAll(io.LimitReader(r.Body, 10<<20))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "cannot read the body")
+		return
+	}
+	status, msg := s.apps.Webhook(r.PathValue("id"), r.Header, body)
+	writeJSON(w, status, map[string]string{"message": msg})
+}

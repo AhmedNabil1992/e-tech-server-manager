@@ -1,0 +1,556 @@
+package deploy
+
+import (
+	"archive/tar"
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+
+	"servergate/internal/store"
+)
+
+func TestParseRemote(t *testing.T) {
+	good := map[string]Remote{
+		"git@github.com:owner/repo.git":         {SSH: true, User: "git", Host: "github.com", Port: 22, Path: "owner/repo.git"},
+		"ssh://git@gitea.lan:2222/team/app.git": {SSH: true, User: "git", Host: "gitea.lan", Port: 2222, Path: "/team/app.git"},
+		"https://github.com/owner/repo.git":     {Host: "github.com", Port: 443, Path: "/owner/repo.git"},
+		"http://10.0.0.5:3000/me/site":          {Host: "10.0.0.5", Port: 3000, Path: "/me/site"},
+	}
+	for in, want := range good {
+		got, err := ParseRemote(in)
+		if err != nil {
+			t.Errorf("%s: %v", in, err)
+			continue
+		}
+		want.URL = in
+		if got != want {
+			t.Errorf("%s: got %+v, want %+v", in, got, want)
+		}
+	}
+	for _, in := range []string{"", "github.com/owner/repo", "-oProxyCommand=x", "git@github.com:../etc",
+		"https://user:tok@github.com/o/r.git", "https://github.com/o/r.git?x=1", "ftp://host/r.git",
+		"git@github.com:o/r.git; rm -rf /", "https://github.com/", "file:///etc/passwd"} {
+		if _, err := ParseRemote(in); err == nil {
+			t.Errorf("%q: accepted", in)
+		}
+	}
+}
+
+func TestValidBranch(t *testing.T) {
+	for _, b := range []string{"master", "main", "release/1.2", "feature_x-1"} {
+		if !ValidBranch(b) {
+			t.Errorf("%q refused", b)
+		}
+	}
+	for _, b := range []string{"", "-x", "a..b", "/a", "a/", "x.lock", "a b", "a;b", "$(x)"} {
+		if ValidBranch(b) {
+			t.Errorf("%q accepted", b)
+		}
+	}
+}
+
+func TestCheckDir(t *testing.T) {
+	for _, d := range []string{"/opt/apps/site", "/srv/shop", "/home/deploy/app", "/data/x"} {
+		if err := CheckDir(d); err != nil {
+			t.Errorf("%s: %v", d, err)
+		}
+	}
+	for _, d := range []string{"/", "/opt", "/etc/app", "/usr/local/x", "/var/lib/docker/volumes", "relative/x",
+		"/opt/../etc", "/opt/apps/", "/opt/a b", "/proc/1"} {
+		if err := CheckDir(d); err == nil {
+			t.Errorf("%q accepted", d)
+		}
+	}
+}
+
+func TestBasicAuth(t *testing.T) {
+	dec := func(s string) string {
+		b, _ := io.ReadAll(base64Decoder(s))
+		return string(b)
+	}
+	if got := dec(BasicAuth("github.com", "ghp_x")); got != "x-access-token:ghp_x" {
+		t.Errorf("github: %q", got)
+	}
+	if got := dec(BasicAuth("gitlab.com", "glpat-x")); got != "oauth2:glpat-x" {
+		t.Errorf("gitlab: %q", got)
+	}
+	if got := dec(BasicAuth("gitea.lan", "me:tok")); got != "me:tok" {
+		t.Errorf("explicit user: %q", got)
+	}
+}
+
+func TestDeployKey(t *testing.T) {
+	priv, pub, err := NewDeployKey("mg-server-gate test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := ssh.ParsePrivateKey([]byte(priv))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pk, comment, _, _, err := ssh.ParseAuthorizedKey([]byte(pub))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(pk.Marshal(), signer.PublicKey().Marshal()) || comment != "mg-server-gate test" {
+		t.Fatalf("public key does not match the private key (comment %q)", comment)
+	}
+}
+
+func pkt(s string) string { return hexLen(len(s)+4) + s }
+
+func hexLen(n int) string {
+	const h = "0123456789abcdef"
+	return string([]byte{h[n>>12&15], h[n>>8&15], h[n>>4&15], h[n&15]})
+}
+
+const (
+	shaA = "1111111111111111111111111111111111111111"
+	shaB = "2222222222222222222222222222222222222222"
+)
+
+func advert() string {
+	return pkt(shaA+" HEAD\x00multi_ack side-band-64k symref=HEAD:refs/heads/master\n") +
+		pkt(shaA+" refs/heads/master\n") + pkt(shaB+" refs/heads/dev\n") + pkt(shaB+" refs/tags/v1\n") + "0000"
+}
+
+func TestParseRefs(t *testing.T) {
+	refs, err := parseRefs(bufio.NewReader(strings.NewReader(advert())), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if refs["refs/heads/master"] != shaA || refs["refs/heads/dev"] != shaB || refs["HEAD"] != shaA {
+		t.Fatalf("refs: %v", refs)
+	}
+	if _, err := parseRefs(bufio.NewReader(strings.NewReader(pkt("ERR access denied\n"))), nil); err == nil ||
+		!strings.Contains(err.Error(), "access denied") {
+		t.Fatalf("ERR line: %v", err)
+	}
+}
+
+func TestHeadHTTP(t *testing.T) {
+	var gotAuth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/o/r.git/info/refs" || r.URL.Query().Get("service") != "git-upload-pack" {
+			http.NotFound(w, r)
+			return
+		}
+		gotAuth = r.Header.Get("Authorization")
+		if gotAuth == "" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/x-git-upload-pack-advertisement")
+		io.WriteString(w, pkt("# service=git-upload-pack\n")+"0000"+advert())
+	}))
+	defer srv.Close()
+	head, _, err := Head(context.Background(), srv.URL+"/o/r.git", "dev", Access{Auth: "token", Token: "tok"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if head != shaB || !strings.HasPrefix(gotAuth, "Basic ") {
+		t.Fatalf("head %s, auth %q", head, gotAuth)
+	}
+	if _, _, err := Head(context.Background(), srv.URL+"/o/r.git", "dev", Access{Auth: "none"}); err == nil ||
+		!strings.Contains(err.Error(), "private") {
+		t.Fatalf("without token: %v", err)
+	}
+	if _, _, err := Head(context.Background(), srv.URL+"/o/r.git", "nope", Access{Auth: "token", Token: "t"}); err == nil ||
+		!strings.Contains(err.Error(), "no branch") {
+		t.Fatalf("missing branch: %v", err)
+	}
+}
+
+// TestHeadSSH runs a tiny SSH server that answers git-upload-pack, and checks the
+// deploy key is used and the host key is pinned on first contact and enforced after.
+func TestHeadSSH(t *testing.T) {
+	priv, pub, _ := NewDeployKey("test")
+	clientPub, _, _, _, _ := ssh.ParseAuthorizedKey([]byte(pub))
+	hostPriv, _, _ := NewDeployKey("host")
+	hostSigner, _ := ssh.ParsePrivateKey([]byte(hostPriv))
+
+	cfg := &ssh.ServerConfig{PublicKeyCallback: func(c ssh.ConnMetadata, k ssh.PublicKey) (*ssh.Permissions, error) {
+		if bytes.Equal(k.Marshal(), clientPub.Marshal()) {
+			return nil, nil
+		}
+		return nil, errors.New("unknown key")
+	}}
+	cfg.AddHostKey(hostSigner)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	var gotCmd string
+	var mu sync.Mutex
+	go func() {
+		for {
+			nc, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				_, chans, reqs, err := ssh.NewServerConn(nc, cfg)
+				if err != nil {
+					return
+				}
+				go ssh.DiscardRequests(reqs)
+				for nch := range chans {
+					ch, creqs, _ := nch.Accept()
+					go func() {
+						for req := range creqs {
+							if req.Type == "exec" {
+								mu.Lock()
+								gotCmd = string(req.Payload[4:])
+								mu.Unlock()
+								req.Reply(true, nil)
+								io.WriteString(ch, advert())
+								buf := make([]byte, 4)
+								io.ReadFull(ch, buf)
+								ch.SendRequest("exit-status", false, []byte{0, 0, 0, 0})
+								ch.Close()
+							}
+						}
+					}()
+				}
+			}()
+		}
+	}()
+	port := ln.Addr().(*net.TCPAddr).Port
+	repo := "ssh://git@127.0.0.1:" + strconv.Itoa(port) + "/o/r.git"
+	head, learned, err := Head(context.Background(), repo, "master", Access{Auth: "key", Key: priv})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	cmd := gotCmd
+	mu.Unlock()
+	if head != shaA || cmd != "git-upload-pack '/o/r.git'" {
+		t.Fatalf("head %s, command %q", head, cmd)
+	}
+	if !strings.HasPrefix(learned, "[127.0.0.1]:"+strconv.Itoa(port)+" ssh-ed25519 ") {
+		t.Fatalf("learned %q", learned)
+	}
+	// Pinned: the same server is accepted, a different host key is refused.
+	if _, again, err := Head(context.Background(), repo, "master", Access{Auth: "key", Key: priv, KnownHosts: learned}); err != nil || again != "" {
+		t.Fatalf("pinned: %v (learned %q)", err, again)
+	}
+	otherPriv, _, _ := NewDeployKey("other")
+	other, _ := ssh.ParsePrivateKey([]byte(otherPriv))
+	wrong := "[127.0.0.1]:" + strconv.Itoa(port) + " " + strings.TrimSpace(string(ssh.MarshalAuthorizedKey(other.PublicKey())))
+	if _, _, err := Head(context.Background(), repo, "master", Access{Auth: "key", Key: priv, KnownHosts: wrong}); err == nil ||
+		!strings.Contains(err.Error(), "not the one pinned") {
+		t.Fatalf("wrong host key: %v", err)
+	}
+	// A key the server does not know.
+	strangerPriv, _, _ := NewDeployKey("stranger")
+	if _, _, err := Head(context.Background(), repo, "master", Access{Auth: "key", Key: strangerPriv, KnownHosts: learned}); err == nil ||
+		!strings.Contains(err.Error(), "refused the deploy key") {
+		t.Fatalf("unknown key: %v", err)
+	}
+}
+
+func TestSpecFiles(t *testing.T) {
+	s := Spec{App: "abcd1234", Name: "it's my app", Repo: "https://github.com/o/r.git", Branch: "master", Auth: "token",
+		Token: "ghp_secret", Dir: "/opt/apps/site", Command: "docker compose up -d\r\n./after.sh", EnvFile: "A=1\r\n",
+		TimeoutMin: 5, Trigger: "manual"}
+	if err := s.Check(); err != nil {
+		t.Fatal(err)
+	}
+	b, err := s.Files()
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]string{}
+	modes := map[string]int64{}
+	tr := tar.NewReader(bytes.NewReader(b))
+	for {
+		h, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(tr)
+		files[filepath.Base(h.Name)] = string(body)
+		modes[filepath.Base(h.Name)] = h.Mode
+	}
+	if !strings.Contains(files["vars"], `MG_NAME='it'\''s my app'`) {
+		t.Errorf("vars not quoted: %s", files["vars"])
+	}
+	if !strings.Contains(files["vars"], "MG_TOKEN_PREFIX='https://github.com/'") {
+		t.Errorf("token prefix missing: %s", files["vars"])
+	}
+	if strings.Contains(files["vars"], "ghp_secret") || files["basic"] == "" || modes["basic"] != 0o600 {
+		t.Errorf("token must be only in the basic file (0600)")
+	}
+	if files["command.sh"] != "docker compose up -d\n./after.sh\n" || files["env"] != "A=1\n" {
+		t.Errorf("line endings: %q %q", files["command.sh"], files["env"])
+	}
+	if !strings.Contains(files["known_hosts"], "github.com ssh-ed25519") || files["run.sh"] == "" {
+		t.Errorf("run.sh or known_hosts missing")
+	}
+	if _, ok := files["key"]; ok {
+		t.Errorf("token deploy carries a key file")
+	}
+}
+
+func sign(secret, body string) string {
+	m := hmac.New(sha256.New, []byte(secret))
+	m.Write([]byte(body))
+	return "sha256=" + hex.EncodeToString(m.Sum(nil))
+}
+
+func TestWebhookVerify(t *testing.T) {
+	body := `{"ref":"refs/heads/master","after":"` + shaA + `"}`
+	h := http.Header{}
+	h.Set("X-Hub-Signature-256", sign("s3cret", body))
+	if err := VerifyWebhook("s3cret", h, []byte(body)); err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyWebhook("other", h, []byte(body)); err == nil {
+		t.Fatal("wrong secret accepted")
+	}
+	if err := VerifyWebhook("s3cret", http.Header{}, []byte(body)); err == nil {
+		t.Fatal("unsigned accepted")
+	}
+	g := http.Header{}
+	g.Set("X-Gitlab-Token", "s3cret")
+	if err := VerifyWebhook("s3cret", g, []byte(body)); err != nil {
+		t.Fatal(err)
+	}
+	gi := http.Header{}
+	gi.Set("X-Gitea-Signature", strings.TrimPrefix(sign("s3cret", body), "sha256="))
+	if err := VerifyWebhook("s3cret", gi, []byte(body)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestParsePush(t *testing.T) {
+	h := http.Header{}
+	h.Set("X-GitHub-Event", "push")
+	p, ign, err := ParsePush(h, []byte(`{"ref":"refs/heads/master","after":"`+shaA+`","pusher":{"name":"magdy"},"head_commit":{"message":"Fix it\n\nmore"}}`))
+	if err != nil || ign != "" || p.After != shaA || p.Pusher != "magdy" || p.Message != "Fix it" {
+		t.Fatalf("%+v %q %v", p, ign, err)
+	}
+	h.Set("X-GitHub-Event", "ping")
+	if _, ign, _ := ParsePush(h, []byte(`{}`)); !strings.Contains(ign, "ping") {
+		t.Fatalf("ping: %q", ign)
+	}
+	h.Set("X-GitHub-Event", "push")
+	p, _, _ = ParsePush(h, []byte(`{"ref":"refs/heads/master","after":"0000000000000000000000000000000000000000","deleted":true}`))
+	if p == nil || !p.Deleted {
+		t.Fatal("deletion not seen")
+	}
+	gl := http.Header{}
+	gl.Set("X-Gitlab-Event", "Push Hook")
+	p, _, err = ParsePush(gl, []byte(`{"ref":"refs/heads/main","after":"`+shaB+`","user_name":"Ann","commits":[{"id":"`+shaB+`","message":"GL\n"}]}`))
+	if err != nil || p.Pusher != "Ann" || p.Message != "GL" {
+		t.Fatalf("gitlab: %+v %v", p, err)
+	}
+}
+
+// ---- the manager, against fake servers --------------------------------------------------
+
+type fakeServers struct {
+	mu      sync.Mutex
+	started []Spec
+	runs    map[string]*Run
+	n       int
+}
+
+func (f *fakeServers) Name(s string) string { return s }
+
+func (f *fakeServers) Call(ctx context.Context, server, method, path string, body, out any) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	switch {
+	case method == http.MethodPost && path == "/deploys":
+		s := body.(Spec)
+		f.started = append(f.started, s)
+		f.n++
+		r := &Run{ID: "run" + strconv.Itoa(f.n) + "xx", App: s.App, Commit: s.Commit, State: StateRunning, Started: time.Now()}
+		f.runs[r.ID] = r
+		*out.(*Run) = *r
+	case method == http.MethodGet && strings.HasPrefix(path, "/deploys/"):
+		r := f.runs[strings.TrimPrefix(path, "/deploys/")]
+		if r == nil {
+			return &CallError{Status: 404, Msg: "gone"}
+		}
+		*out.(*Run) = *r
+	}
+	return nil
+}
+
+func (f *fakeServers) finish(state string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, r := range f.runs {
+		if r.State == StateRunning {
+			r.State, r.Finished = state, time.Now()
+			if state == StateFailed {
+				r.Message = "exit 1"
+			}
+		}
+	}
+}
+
+func (f *fakeServers) specs() []Spec {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]Spec(nil), f.started...)
+}
+
+func waitFor(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	for i := 0; i < 400; i++ {
+		if cond() {
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %s", what)
+}
+
+func TestManagerWebhookDeploy(t *testing.T) {
+	watchEvery = 20 * time.Millisecond
+	st, err := store.Open(filepath.Join(t.TempDir(), "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := store.App{ID: "app1abcd", Name: "site", Repo: "https://github.com/o/r.git", Branch: "master", Auth: "none",
+		Dir: "/opt/apps/site", Command: DefaultCommand, TimeoutMin: 5, WebhookSecret: "s3cret",
+		Targets: []store.AppTarget{{Server: "local", Auto: true}, {Server: "web2", Auto: false}}}
+	_ = st.Update(func(s *store.State) error { s.Apps = []store.App{app}; return nil })
+	fs := &fakeServers{runs: map[string]*Run{}}
+	var notes []string
+	var nmu sync.Mutex
+	m := NewManager(context.Background(), st, fs, func(server, msg string, ok bool) {
+		nmu.Lock()
+		notes = append(notes, msg)
+		nmu.Unlock()
+	})
+
+	body := `{"ref":"refs/heads/master","after":"` + shaA + `","pusher":{"name":"magdy"}}`
+	h := http.Header{}
+	h.Set("X-GitHub-Event", "push")
+	h.Set("X-Hub-Signature-256", sign("s3cret", body))
+	code, msg := m.Webhook("app1abcd", h, []byte(body))
+	if code != http.StatusAccepted || !strings.Contains(msg, "1 server") {
+		t.Fatalf("%d %s", code, msg)
+	}
+	waitFor(t, "the deploy to start", func() bool { return len(fs.specs()) == 1 })
+	if s := fs.specs()[0]; s.Commit != shaA || s.Trigger != "webhook" || s.User != "magdy" {
+		t.Fatalf("spec %+v", s)
+	}
+	// A second push while the first runs is queued, not started in parallel.
+	body2 := `{"ref":"refs/heads/master","after":"` + shaB + `"}`
+	h.Set("X-Hub-Signature-256", sign("s3cret", body2))
+	m.Webhook("app1abcd", h, []byte(body2))
+	if q := m.Queued("app1abcd", "local"); q != shaB {
+		t.Fatalf("queued %q", q)
+	}
+	fs.finish(StateSucceeded)
+	waitFor(t, "the queued deploy", func() bool { return len(fs.specs()) == 2 })
+	fs.finish(StateFailed)
+	waitFor(t, "the failure to be recorded", func() bool {
+		snap := st.Snapshot()
+		t := snap.App("app1abcd").Target("local")
+		return t.Last != nil && t.Last.State == StateFailed
+	})
+	snap := st.Snapshot()
+	tg := snap.App("app1abcd").Target("local")
+	if tg.Deployed != shaA || snap.App("app1abcd").Head != shaB {
+		t.Fatalf("deployed %s, head %s", tg.Deployed, snap.App("app1abcd").Head)
+	}
+	if snap.App("app1abcd").Target("web2").Last != nil {
+		t.Fatal("the server without auto-deploy was deployed")
+	}
+	nmu.Lock()
+	defer nmu.Unlock()
+	if len(notes) != 2 || !strings.Contains(notes[0], "Deployed site (1111111)") || !strings.Contains(notes[1], "failed: exit 1") {
+		t.Fatalf("notifications %q", notes)
+	}
+
+	// Pushes to other branches and bad signatures do nothing.
+	other := `{"ref":"refs/heads/dev","after":"` + shaB + `"}`
+	h.Set("X-Hub-Signature-256", sign("s3cret", other))
+	if code, _ := m.Webhook("app1abcd", h, []byte(other)); code != http.StatusOK {
+		t.Fatalf("other branch: %d", code)
+	}
+	h.Set("X-Hub-Signature-256", sign("wrong", body))
+	if code, _ := m.Webhook("app1abcd", h, []byte(body)); code != http.StatusUnauthorized {
+		t.Fatalf("bad signature: %d", code)
+	}
+	if len(fs.specs()) != 2 {
+		t.Fatal("an ignored webhook started a deploy")
+	}
+}
+
+func base64Decoder(s string) io.Reader {
+	return base64.NewDecoder(base64.StdEncoding, strings.NewReader(s))
+}
+
+func TestManagerPoll(t *testing.T) {
+	watchEvery = 20 * time.Millisecond
+	var mu sync.Mutex
+	tip := shaA
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		cur := tip
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/x-git-upload-pack-advertisement")
+		io.WriteString(w, pkt("# service=git-upload-pack\n")+"0000"+pkt(cur+" refs/heads/master\x00caps\n")+"0000")
+	}))
+	defer srv.Close()
+	st, err := store.Open(filepath.Join(t.TempDir(), "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := store.App{ID: "poll1234", Name: "api", Repo: srv.URL + "/o/r.git", Branch: "master", Auth: "none",
+		Dir: "/opt/apps/api", Command: DefaultCommand, TimeoutMin: 5, Poll: true, PollMinutes: 1,
+		Targets: []store.AppTarget{{Server: "local", Auto: true}, {Server: "web2"}}}
+	_ = st.Update(func(s *store.State) error { s.Apps = []store.App{app}; return nil })
+	fs := &fakeServers{runs: map[string]*Run{}}
+	m := NewManager(context.Background(), st, fs, nil)
+
+	m.poll(context.Background(), "poll1234")
+	if snap := st.Snapshot(); snap.App("poll1234").Head != shaA || len(fs.specs()) != 0 {
+		t.Fatalf("first poll: head %q, %d deploys", snap.App("poll1234").Head, len(fs.specs()))
+	}
+	m.poll(context.Background(), "poll1234") // no change: nothing to do
+	mu.Lock()
+	tip = shaB
+	mu.Unlock()
+	m.poll(context.Background(), "poll1234")
+	waitFor(t, "the polled deploy", func() bool { return len(fs.specs()) == 1 })
+	if s := fs.specs()[0]; s.Commit != shaB || s.Trigger != "poll" {
+		t.Fatalf("spec %+v", s)
+	}
+	fs.finish(StateSucceeded)
+	waitFor(t, "the deploy to be recorded", func() bool {
+		snap := st.Snapshot()
+		return snap.App("poll1234").Target("local").Deployed == shaB
+	})
+	if snap := st.Snapshot(); snap.App("poll1234").Target("web2").Last != nil {
+		t.Fatal("the server without auto-deploy was deployed")
+	}
+}

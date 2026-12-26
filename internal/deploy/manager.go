@@ -1,0 +1,551 @@
+package deploy
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"servergate/internal/store"
+)
+
+// CallError is a server's error answer to a node API call.
+type CallError struct {
+	Status int
+	Msg    string
+}
+
+func (e *CallError) Error() string { return e.Msg }
+
+func callStatus(err error) int {
+	var ce *CallError
+	if errors.As(err, &ce) {
+		return ce.Status
+	}
+	return 0
+}
+
+// Caller reaches the node API of a server: the core's own ("local") or an agent.
+type Caller interface {
+	Call(ctx context.Context, server, method, path string, body, out any) error
+	// Name is how notifications and logs name the server.
+	Name(server string) string
+}
+
+// Notifier tells the admins about a deploy (the alert webhook and email).
+type Notifier func(server, message string, ok bool)
+
+// Manager is the core's side: it decides when to deploy, asks the target servers to,
+// follows each deploy to its end and records the outcome in the store.
+type Manager struct {
+	st     *store.Store
+	call   Caller
+	notify Notifier
+	bg     context.Context
+
+	mu      sync.Mutex
+	jobs    map[string]*job // by app|server
+	polling map[string]bool
+}
+
+type request struct {
+	Commit  string
+	Trigger string
+	User    string
+}
+
+type job struct {
+	next *request // the newest deploy asked for while this one runs
+}
+
+func NewManager(ctx context.Context, st *store.Store, c Caller, n Notifier) *Manager {
+	return &Manager{st: st, call: c, notify: n, bg: ctx, jobs: map[string]*job{}, polling: map[string]bool{}}
+}
+
+func key(app, server string) string { return app + "|" + server }
+
+func access(a *store.App) Access {
+	return Access{Auth: a.Auth, Key: a.KeyPriv, Token: a.Token, KnownHosts: a.KnownHosts}
+}
+
+// watchEvery is how often a running deploy is asked how it is doing.
+var watchEvery = 3 * time.Second
+
+// Queued is the commit (or "latest") waiting to deploy after the current one, if any.
+func (m *Manager) Queued(app, server string) string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if j := m.jobs[key(app, server)]; j != nil && j.next != nil {
+		if j.next.Commit == "" {
+			return "latest"
+		}
+		return j.next.Commit
+	}
+	return ""
+}
+
+// Deploy deploys an app to servers (its targets; all of them when servers is empty).
+// A server already deploying the app does this one right after, newest request first.
+func (m *Manager) Deploy(appID string, servers []string, commit, trigger, user string) (int, error) {
+	snap := m.st.Snapshot()
+	a := snap.App(appID)
+	if a == nil {
+		return 0, errors.New("app not found")
+	}
+	if len(servers) == 0 {
+		for _, t := range a.Targets {
+			servers = append(servers, t.Server)
+		}
+	}
+	if len(servers) == 0 {
+		return 0, errors.New("this app has no servers: add one in its settings")
+	}
+	for _, s := range servers {
+		if a.Target(s) == nil {
+			return 0, fmt.Errorf("server %q is not a target of this app", s)
+		}
+	}
+	req := request{Commit: commit, Trigger: trigger, User: user}
+	for _, s := range servers {
+		m.start(appID, s, req, "")
+	}
+	return len(servers), nil
+}
+
+// start runs req on one server, or queues it behind the deploy already running there.
+// With watch set, the job first follows that already started run.
+func (m *Manager) start(appID, server string, req request, watch string) {
+	k := key(appID, server)
+	m.mu.Lock()
+	if j := m.jobs[k]; j != nil {
+		r := req
+		j.next = &r
+		m.mu.Unlock()
+		return
+	}
+	m.jobs[k] = &job{}
+	m.mu.Unlock()
+	go func() {
+		if watch != "" {
+			m.follow(appID, server, watch)
+		} else {
+			m.once(appID, server, req)
+		}
+		for {
+			m.mu.Lock()
+			j := m.jobs[k]
+			if j.next == nil {
+				delete(m.jobs, k)
+				m.mu.Unlock()
+				return
+			}
+			req = *j.next
+			j.next = nil
+			m.mu.Unlock()
+			m.once(appID, server, req)
+		}
+	}()
+}
+
+func (m *Manager) setLast(appID, server string, ref store.AppRunRef) {
+	err := m.st.Update(func(s *store.State) error {
+		a := s.App(appID)
+		if a == nil {
+			return errors.New("app removed")
+		}
+		t := a.Target(server)
+		if t == nil {
+			return errors.New("target removed")
+		}
+		r := ref
+		t.Last = &r
+		if ref.State == StateSucceeded {
+			t.Deployed, t.At = ref.Commit, ref.Finished
+		}
+		return nil
+	})
+	if err != nil && err.Error() != "app removed" && err.Error() != "target removed" {
+		log.Printf("deploy: saving the state of %s on %s: %v", appID, server, err)
+	}
+}
+
+// learn pins a host key found on first contact with the app's git server.
+func (m *Manager) learn(appID, line string) {
+	if line == "" {
+		return
+	}
+	_ = m.st.Update(func(s *store.State) error {
+		if a := s.App(appID); a != nil && !strings.Contains(a.KnownHosts, line) {
+			a.KnownHosts = strings.TrimSpace(a.KnownHosts + "\n" + line)
+			log.Printf("deploy: %s: pinned the SSH host key %s", a.Name, line)
+		}
+		return nil
+	})
+}
+
+// Spec builds what a server needs for one deploy of a.
+func SpecFor(a *store.App, server, serverName, commit, trigger, user string) Spec {
+	return Spec{App: a.ID, Name: a.Name, Server: serverName, Repo: a.Repo, Branch: a.Branch, Commit: commit,
+		Auth: a.Auth, Key: a.KeyPriv, Token: a.Token, KnownHosts: a.KnownHosts, Dir: a.Dir, Command: a.Command,
+		EnvFile: a.EnvFile, TimeoutMin: a.TimeoutMin, Trigger: trigger, User: user}
+}
+
+func (m *Manager) once(appID, server string, req request) {
+	ctx := m.bg
+	snap := m.st.Snapshot()
+	a := snap.App(appID)
+	if a == nil || a.Target(server) == nil {
+		return
+	}
+	commit := req.Commit
+	if commit == "" {
+		// Name the commit up front, so every server gets the same one.
+		if h, learned, err := Head(ctx, a.Repo, a.Branch, access(a)); err == nil {
+			commit = h
+			m.learn(appID, learned)
+			if learned != "" {
+				a.KnownHosts = strings.TrimSpace(a.KnownHosts + "\n" + learned)
+			}
+		}
+	}
+	ref := store.AppRunRef{State: StateStarting, Commit: commit, Trigger: req.Trigger, Started: time.Now()}
+	m.setLast(appID, server, ref)
+	spec := SpecFor(a, server, m.call.Name(server), commit, req.Trigger, req.User)
+	limit := time.Duration(max(a.TimeoutMin, 1)) * time.Minute
+
+	var run Run
+	var err error
+	for waited := time.Duration(0); ; waited += 10 * time.Second {
+		cctx, cancel := context.WithTimeout(ctx, 10*time.Minute) // the first deploy may pull the runner image
+		err = m.call.Call(cctx, server, http.MethodPost, "/deploys", spec, &run)
+		cancel()
+		// Already deploying there (started before the core restarted): wait for it.
+		if callStatus(err) != http.StatusConflict || waited > limit {
+			break
+		}
+		ref.Message = "Waiting for the deploy already running on this server"
+		m.setLast(appID, server, ref)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(10 * time.Second):
+		}
+	}
+	if err != nil {
+		ref.State, ref.Message, ref.Finished = StateFailed, "Could not start: "+err.Error(), time.Now()
+		m.setLast(appID, server, ref)
+		m.report(a.Name, server, ref, "")
+		return
+	}
+	ref.ID, ref.State, ref.Message = run.ID, StateRunning, ""
+	m.setLast(appID, server, ref)
+	m.watch(ctx, a.Name, appID, server, ref, limit)
+}
+
+// follow resumes watching a run the core started before it restarted.
+func (m *Manager) follow(appID, server, runID string) {
+	snap := m.st.Snapshot()
+	a := snap.App(appID)
+	if a == nil || a.Target(server) == nil || a.Target(server).Last == nil {
+		return
+	}
+	m.watch(m.bg, a.Name, appID, server, *a.Target(server).Last, time.Duration(max(a.TimeoutMin, 1))*time.Minute)
+}
+
+// watch polls the server until the run ends, then records and reports the outcome.
+func (m *Manager) watch(ctx context.Context, name, appID, server string, ref store.AppRunRef, limit time.Duration) {
+	prev := m.previousState(appID, server)
+	deadline := time.Now().Add(limit + 10*time.Minute)
+	lastErr := ""
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(watchEvery):
+		}
+		var run Run
+		cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		err := m.call.Call(cctx, server, http.MethodGet, "/deploys/"+ref.ID, nil, &run)
+		cancel()
+		if err != nil {
+			if callStatus(err) == http.StatusNotFound {
+				ref.State, ref.Message, ref.Finished = StateFailed, "The server has no record of this deploy any more", time.Now()
+				break
+			}
+			if time.Now().After(deadline) {
+				ref.State, ref.Message, ref.Finished = StateFailed, "Lost contact with the server during the deploy: "+err.Error(), time.Now()
+				break
+			}
+			if e := err.Error(); e != lastErr {
+				lastErr = e
+				log.Printf("deploy: %s on %s: %v (retrying)", name, server, err)
+			}
+			continue
+		}
+		if run.Commit != "" && run.Commit != ref.Commit {
+			ref.Commit = run.Commit
+			m.setLast(appID, server, ref)
+		}
+		if !Finished(run.State) {
+			continue
+		}
+		ref.State, ref.Message, ref.Finished = run.State, run.Message, run.Finished
+		if ref.Finished.IsZero() {
+			ref.Finished = time.Now()
+		}
+		break
+	}
+	m.setLast(appID, server, ref)
+	m.report(name, server, ref, prev)
+}
+
+func (m *Manager) previousState(appID, server string) string {
+	snap := m.st.Snapshot()
+	if a := snap.App(appID); a != nil {
+		if t := a.Target(server); t != nil && t.Last != nil && Finished(t.Last.State) {
+			return t.Last.State
+		}
+	}
+	return ""
+}
+
+func short(c string) string {
+	if len(c) > 7 {
+		return c[:7]
+	}
+	return c
+}
+
+// report logs the outcome and notifies about failures, automatic deploys and recoveries.
+func (m *Manager) report(name, server string, ref store.AppRunRef, prev string) {
+	where := m.call.Name(server)
+	commit := ""
+	if ref.Commit != "" {
+		commit = " (" + short(ref.Commit) + ")"
+	}
+	switch ref.State {
+	case StateSucceeded:
+		log.Printf("deploy: %s deployed%s on %s", name, commit, where)
+		if m.notify != nil && (ref.Trigger == "webhook" || ref.Trigger == "poll" || prev == StateFailed) {
+			m.notify(server, fmt.Sprintf("Deployed %s%s", name, commit), true)
+		}
+	case StateCanceled:
+		log.Printf("deploy: %s%s on %s was canceled", name, commit, where)
+	default:
+		log.Printf("deploy: %s%s on %s failed: %s", name, commit, where, ref.Message)
+		if m.notify != nil {
+			m.notify(server, fmt.Sprintf("Deploy of %s%s failed: %s", name, commit, ref.Message), false)
+		}
+	}
+}
+
+// Resume follows the deploys that were running when the core stopped.
+func (m *Manager) Resume() {
+	snap := m.st.Snapshot()
+	for _, a := range snap.Apps {
+		for _, t := range a.Targets {
+			if t.Last == nil || Finished(t.Last.State) {
+				continue
+			}
+			if t.Last.ID == "" {
+				ref := *t.Last
+				ref.State, ref.Message, ref.Finished = StateFailed, "Interrupted: the core restarted before the deploy started", time.Now()
+				m.setLast(a.ID, t.Server, ref)
+				continue
+			}
+			m.start(a.ID, t.Server, request{}, t.Last.ID)
+		}
+	}
+}
+
+// Cancel stops an app's running deploy on one server.
+func (m *Manager) Cancel(ctx context.Context, appID, server string) error {
+	snap := m.st.Snapshot()
+	a := snap.App(appID)
+	if a == nil || a.Target(server) == nil {
+		return errors.New("app or server not found")
+	}
+	m.mu.Lock()
+	if j := m.jobs[key(appID, server)]; j != nil {
+		j.next = nil // a cancel also drops what was queued
+	}
+	m.mu.Unlock()
+	t := a.Target(server)
+	if t.Last == nil || t.Last.ID == "" || Finished(t.Last.State) {
+		return errors.New("nothing is deploying there")
+	}
+	return m.call.Call(ctx, server, http.MethodPost, "/deploys/"+t.Last.ID+"/cancel", map[string]any{}, nil)
+}
+
+// Forget removes an app's runs (and their logs) from servers, in the background.
+func (m *Manager) Forget(appID string, servers []string) {
+	for _, s := range servers {
+		go func() {
+			ctx, cancel := context.WithTimeout(m.bg, time.Minute)
+			defer cancel()
+			if err := m.call.Call(ctx, s, http.MethodDelete, "/deploys?app="+appID, nil, nil); err != nil {
+				log.Printf("deploy: removing the runs of %s from %s: %v", appID, s, err)
+			}
+		}()
+	}
+}
+
+// Check reads the branch's tip now: it tests the app's access and pins the host key.
+func (m *Manager) Check(ctx context.Context, appID string) (string, error) {
+	snap := m.st.Snapshot()
+	a := snap.App(appID)
+	if a == nil {
+		return "", errors.New("app not found")
+	}
+	head, learned, err := Head(ctx, a.Repo, a.Branch, access(a))
+	m.learn(appID, learned)
+	_ = m.st.Update(func(s *store.State) error {
+		x := s.App(appID)
+		if x == nil {
+			return nil
+		}
+		x.Polled = time.Now()
+		if err != nil {
+			x.PollError = err.Error()
+			return nil
+		}
+		x.PollError = ""
+		if x.Head == "" { // a newer tip is left for the poller to notice and deploy
+			x.Head, x.HeadSeen = head, time.Now()
+		}
+		return nil
+	})
+	return head, err
+}
+
+// ---- triggers -------------------------------------------------------------------------
+
+func autoTargets(a *store.App) []string {
+	var out []string
+	for _, t := range a.Targets {
+		if t.Auto {
+			out = append(out, t.Server)
+		}
+	}
+	return out
+}
+
+// Webhook handles a push event for an app. It returns the HTTP status and a message
+// for the git host's delivery log.
+func (m *Manager) Webhook(appID string, h http.Header, body []byte) (int, string) {
+	snap := m.st.Snapshot()
+	a := snap.App(appID)
+	if a == nil {
+		return http.StatusNotFound, "unknown app"
+	}
+	if err := VerifyWebhook(a.WebhookSecret, h, body); err != nil {
+		log.Printf("deploy: %s: refused a webhook: %v", a.Name, err)
+		return http.StatusUnauthorized, err.Error()
+	}
+	push, ignore, err := ParsePush(h, body)
+	if err != nil {
+		return http.StatusBadRequest, err.Error()
+	}
+	if ignore != "" {
+		return http.StatusOK, ignore
+	}
+	if push.Ref != "refs/heads/"+a.Branch {
+		return http.StatusOK, fmt.Sprintf("ignored: push to %s; this app deploys refs/heads/%s", push.Ref, a.Branch)
+	}
+	if push.Deleted {
+		return http.StatusOK, "ignored: the branch was deleted"
+	}
+	_ = m.st.Update(func(s *store.State) error {
+		if x := s.App(appID); x != nil {
+			x.Head, x.HeadSeen = push.After, time.Now()
+		}
+		return nil
+	})
+	targets := autoTargets(a)
+	if len(targets) == 0 {
+		return http.StatusOK, "no server deploys this app automatically: turn on auto-deploy for a server in the app's settings"
+	}
+	user := push.Pusher
+	if user == "" {
+		user = "webhook"
+	}
+	n, err := m.Deploy(appID, targets, push.After, "webhook", user)
+	if err != nil {
+		return http.StatusInternalServerError, err.Error()
+	}
+	log.Printf("deploy: %s: push of %s by %s, deploying to %d server(s)", a.Name, short(push.After), user, n)
+	return http.StatusAccepted, fmt.Sprintf("deploying %s to %d server(s)", short(push.After), n)
+}
+
+// Run polls the branches of apps that poll, each at its own interval.
+func (m *Manager) Run(ctx context.Context) {
+	t := time.NewTicker(20 * time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		snap := m.st.Snapshot()
+		for i := range snap.Apps {
+			a := &snap.Apps[i]
+			every := time.Duration(max(a.PollMinutes, 1)) * time.Minute
+			if !a.Poll || len(autoTargets(a)) == 0 || time.Since(a.Polled) < every {
+				continue
+			}
+			m.mu.Lock()
+			busy := m.polling[a.ID]
+			m.polling[a.ID] = true
+			m.mu.Unlock()
+			if busy {
+				continue
+			}
+			go func(id string) {
+				defer func() { m.mu.Lock(); delete(m.polling, id); m.mu.Unlock() }()
+				m.poll(ctx, id)
+			}(a.ID)
+		}
+	}
+}
+
+func (m *Manager) poll(ctx context.Context, appID string) {
+	snap := m.st.Snapshot()
+	a := snap.App(appID)
+	if a == nil {
+		return
+	}
+	head, learned, err := Head(ctx, a.Repo, a.Branch, access(a))
+	m.learn(appID, learned)
+	old := ""
+	_ = m.st.Update(func(s *store.State) error {
+		x := s.App(appID)
+		if x == nil {
+			return nil
+		}
+		x.Polled = time.Now()
+		if err != nil {
+			if x.PollError != err.Error() {
+				log.Printf("deploy: %s: polling %s: %v", x.Name, x.Branch, err)
+			}
+			x.PollError = err.Error()
+			return nil
+		}
+		x.PollError = ""
+		old = x.Head
+		if head != x.Head {
+			x.Head, x.HeadSeen = head, time.Now()
+		}
+		return nil
+	})
+	if err != nil || old == "" || old == head {
+		return // the first look only records where the branch is
+	}
+	if n, err := m.Deploy(appID, autoTargets(a), head, "poll", "polling"); err == nil {
+		log.Printf("deploy: %s: %s moved to %s, deploying to %d server(s)", a.Name, a.Branch, short(head), n)
+	}
+}

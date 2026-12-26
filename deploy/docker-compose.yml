@@ -19,6 +19,8 @@ services:
       GATE_ACME_EMAIL: ${GATE_ACME_EMAIL:-}
       GATE_ACME_DIRECTORY: ${GATE_ACME_DIRECTORY:-https://acme-v02.api.letsencrypt.org/directory}
       GATE_SAMPLE_INTERVAL: ${GATE_SAMPLE_INTERVAL:-15s}
+      # Image app deploys run in (empty: ghcr.io/magdyelsayyad/mg-server-gate-runner:latest).
+      GATE_RUNNER_IMAGE: ${GATE_RUNNER_IMAGE:-}
     volumes:
       # Controls containers. Anyone who can sign in to the gate is root on this host.
       - /var/run/docker.sock:/var/run/docker.sock

@@ -7,6 +7,7 @@ One small container to run Docker servers from the browser: the one it runs on, 
 - **Connect domains to apps:** pick a container (or a host port or internal address) and a port. The gate writes the nginx vhost, checks it with `nginx -t`, reloads nginx, and gets a Let's Encrypt certificate that renews by itself.
 - **Control nginx:** status, config test, reload, full `nginx -T` view and logs.
 - **Alerts** by webhook (Slack, Discord, any JSON endpoint) or email: high CPU, memory or disk, crashed or unhealthy containers, and certificates about to expire.
+- **Deploy apps from git:** pick a repository and the servers it runs on. The gate checks it out there and runs your deploy command (`docker compose up -d --build` by default), by hand, or on every push to the branch through a webhook or polling. See "Deploy apps from git".
 
 ## Footprint
 
@@ -125,9 +126,10 @@ cd /opt/mg-server-gate && sudo docker compose up -d
 On Windows the scripts in `scripts/` do step 2 below for you, for both packages (step 1, the token, and step 3, making a new package public, stay manual). They check the tree is committed, set up a multi-platform builder, sign in (from `GHCR_TOKEN`, an existing `docker login`, or a hidden prompt), then build and push `:latest` and `:sha-<commit>`:
 
 ```powershell
-.\scripts\publish.ps1                    # core and agent
+.\scripts\publish.ps1                    # core, agent and deploy runner
 .\scripts\publish-core.ps1               # only mg-server-gate
 .\scripts\publish-agent.ps1              # only mg-server-gate-agent
+.\scripts\publish-runner.ps1             # only mg-server-gate-runner
 .\scripts\publish.ps1 -Version 1.2.0     # also tag :1.2.0
 .\scripts\publish.ps1 -DryRun            # print the commands only
 ```
@@ -350,6 +352,55 @@ Within about 15 seconds the server shows as **Online** in the core. If it doesn'
 
 **Remove a server:** click **Remove** in the core, then on that server run `cd /opt/mg-server-gate-agent && sudo docker compose down`.
 
+## Deploy apps from git
+
+The **Apps** page deploys git repositories to your servers: the core's own and any agent. An app is a repository, a branch, and the servers it runs on. Every deploy checks the branch out in the app's folder on each server and runs the deploy command there.
+
+### Add an app
+
+1. **Apps → Add app.** Give the repository URL and pick how the gate signs in:
+   - **Deploy key** with the SSH URL (`git@github.com:owner/repo.git`). The gate makes a key for this app. After saving, the app shows the public key: add it under the repository's **Settings → Deploy keys**, with write access off. One key per app, read-only, for that one repository.
+   - **Access token** with the HTTPS URL (`https://github.com/owner/repo.git`): a fine-grained token with *Contents: read* on the repository. It is sent only to that repository's host. For a host other than GitHub or GitLab, type it as `user:token`.
+   - **Public repository:** no sign-in.
+2. **Folder:** where the checkout lives on each server's host, for example `/opt/apps/shop`. The first deploy creates it. Files git doesn't track (a `.env`, data folders) are left alone on every deploy.
+3. **Deploy command:** runs in that folder after the checkout. The default is `docker compose up -d --build --remove-orphans`. For your own script, write `./deploy.sh` (or `bash deploy.sh`). Lines run in order and the deploy stops at the first that fails. `MG_COMMIT`, `MG_BRANCH`, `MG_APP` and `MG_SERVER` are set.
+4. **.env file** (optional): written as `.env` in the folder before every deploy. Leave it empty to keep a `.env` you put on the server by hand.
+5. **Servers:** tick each server the app runs on. **Auto-deploy on push** decides which of them get every push to the branch. The others are deployed only when you press **Deploy**, which lets you, for example, auto-deploy staging and deploy production by hand.
+
+Press **Test access** in the app to check that the gate can read the branch.
+
+### Deploy on push
+
+Both triggers deploy only to the servers with auto-deploy on, and only for the app's branch.
+
+**Webhook** (instant). In the repository: **Settings → Webhooks → Add webhook**:
+- *Payload URL:* the URL the app shows, `https://<the gate's domain>/hooks/<app id>`
+- *Content type:* `application/json`
+- *Secret:* the secret the app shows
+- *Events:* just the push event
+
+GitLab (Settings → Webhooks, *Secret token*, push events), Gitea and Forgejo work the same way. GitHub must be able to reach the gate, so give the gate an HTTPS domain first (see "Give the gate its own address"). `/hooks/` is the one path open past the IP allowlist, and every delivery must carry the app's signature. If the gate's domain has "Only allow these IPs" set in nginx, GitHub is blocked there: use polling instead, or allow GitHub's hook addresses.
+
+**Polling** (no inbound access). Tick *Also check the branch every N minutes*. The core asks the git server for the branch's tip (like `git ls-remote`) and deploys a new commit. Use it when the gate has no public address. Webhook and polling can be on together: a commit is deployed once.
+
+### How a deploy runs
+
+```
+push ─► webhook /hooks/<app> ─┐
+        or polling ───────────┴─► core ──► each auto-deploy server (the core's own, or an agent over mutual TLS)
+                                             └─► runner container:  git fetch + checkout in /opt/apps/<app>
+                                                                    then the deploy command, with the host's Docker
+```
+
+- The core holds each app's settings and credentials. It sends them with each deploy, and no server keeps them. The runner gets its key or token as a file, deletes it after the checkout, and the credentials never show in `docker inspect`.
+- Each deploy runs in a short-lived container from `ghcr.io/magdyelsayyad/mg-server-gate-runner` (git, ssh, bash, and the docker CLI with compose), with the host's Docker socket and the app's folder mounted at the same path. Relative bind mounts in your compose file point at the right place on the host, and the compose project name is the folder's name, as when you run `docker compose` there yourself.
+- Your command runs **inside that container**, not on the host shell: use the docker CLI, not `systemctl` or host packages.
+- An SSH git server's host key is pinned on first contact. GitHub's and GitLab's published keys are built in.
+- One deploy per app per server at a time. A push that arrives during a deploy runs right after it, and only the newest one waits. **Cancel** stops a running deploy, and the **time limit** (default 20 minutes) stops one that hangs.
+- **History** shows each server's last 10 deploys of the app, with their logs. **Deploy again** on an older commit is a rollback.
+- Failed deploys, automatic deploys, and the first success after a failure are sent through the alert webhook and email (Alerts page).
+- Deleting an app stops deploying it and clears its history. Its containers and folder stay on the servers.
+
 ## Moving from "Server Gate" to "MG Server Gate"
 
 The images, containers, compose projects and Docker networks now carry the `mg-` prefix: `ghcr.io/magdyelsayyad/mg-server-gate`, container `mg-server-gate`, nginx `mg-gate-nginx`. The settings in `.env` keep their names, and `state/` is reused as is. To move an existing install:
@@ -370,7 +421,8 @@ sudo docker compose up -d
 The gate holds the Docker socket, so **anyone who can sign in is effectively root on the server.** With agents, that means root on every linked server too, so the core's password and allowlist protect them all. It is built around that:
 
 - Sign-in is a username and password, set in `.env` (`GATE_ADMIN_USER`, `GATE_ADMIN_PASSWORD`, at least 12 characters). The gate stores only a bcrypt hash and re-applies `.env` at every start. Use a long random password: with no second factor, the password and the IP allowlist are the only locks. Keep `.env` readable only by root (`setup` creates it with mode 600).
-- An IP allowlist (from `GATE_ALLOWED_IPS` plus the list in Settings) is checked before anything else. Only `/healthz` and the ACME challenge path are open to everyone.
+- An IP allowlist (from `GATE_ALLOWED_IPS` plus the list in Settings) is checked before anything else. Only `/healthz`, the ACME challenge path and app webhooks (`/hooks/<app id>`) are open to everyone. A webhook is refused unless it carries the app's HMAC signature (or GitLab token), and it can only deploy the app's own branch to the servers you chose.
+- App deploy keys, access tokens and `.env` contents are stored in the core's `state.json` (mode 600). Back it up and keep it private.
 - Failed sign-ins are limited to 8 per IP per 15 minutes. Sessions live in memory for 12 hours, so a restart signs everyone out.
 - Changes require a custom header and a same-origin check (CSRF). Cookies are `HttpOnly` and `SameSite=Strict`. The UI is served with a strict Content-Security-Policy.
 - Domain names, container names, IPs and ports are checked against strict patterns before they reach an nginx file. "Extra nginx directives" is the one free-form field, and `nginx -t` still checks it.
@@ -400,6 +452,7 @@ Allowlist lockout: set `GATE_ALLOWED_IPS=<your ip>` in `.env` and run `docker co
 | `GATE_BIND` / `GATE_PORT` | `127.0.0.1` / `7070` | Where the gate's own port is published. `setup -port <n>` sets `0.0.0.0` / `<n>`, which opens it at `http://<server-ip>:<n>`. |
 | `GATE_HTTP_PORT` / `GATE_HTTPS_PORT` | `80` / `443` | Host ports of the bundled nginx. Keep 80 and 443; see "Changing the nginx ports" below. |
 | `GATE_TRUSTED_PROXIES` | private ranges | Proxies whose `X-Forwarded-For` is believed. |
+| `GATE_RUNNER_IMAGE` | `ghcr.io/magdyelsayyad/mg-server-gate-runner:latest` | Image app deploys run in, on this server (also an agent setting). It needs `sh`, git, ssh and the docker CLI. Older compose files don't pass it on: add `GATE_RUNNER_IMAGE: ${GATE_RUNNER_IMAGE:-}` under `environment`, or run `setup -force`. |
 
 ### Changing the nginx ports
 
@@ -481,4 +534,5 @@ Layout:
 - One admin account, password only (no two-factor).
 - No wildcard certificates, because those need a DNS challenge.
 - Compose stacks are shown and their containers controlled, but compose files are not edited from the gate.
+- App deploy commands run in the runner container with the host's Docker, not in a host shell. Bitbucket webhooks are not supported (use polling).
 - Alert history is kept in memory and clears on restart. Metric history survives restarts.

@@ -12,6 +12,7 @@ import (
 	"servergate/internal/alerts"
 	"servergate/internal/certs"
 	"servergate/internal/config"
+	"servergate/internal/deploy"
 	"servergate/internal/docker"
 	"servergate/internal/metrics"
 	"servergate/internal/nginx"
@@ -34,6 +35,7 @@ type Node struct {
 	selfID  string
 	version string
 	upd     updater
+	runs    *deploy.Runner
 }
 
 type Deps struct {
@@ -51,7 +53,9 @@ func New(ctx context.Context, d Deps) *Node {
 	n := &Node{cfg: d.Config, st: d.Store, dc: d.Docker, ng: d.Nginx, col: d.Metrics, certs: d.Certs,
 		al: d.Alerts, bg: ctx, started: time.Now(), version: d.Version}
 	n.selfID, _ = os.Hostname()
+	n.runs = deploy.NewRunner(d.Docker, d.Config.RunnerImage, n.hostSocket)
 	go n.collectUpdate()
+	go n.runs.Run(ctx)
 	return n
 }
 
@@ -99,6 +103,14 @@ func (s *Node) Handler() http.Handler {
 	// updating this node's own container
 	m.HandleFunc("GET /update", s.getUpdate)
 	m.HandleFunc("POST /update", s.postUpdate)
+
+	// app deploys (started by the core, see package deploy)
+	m.HandleFunc("POST /deploys", s.postDeploy)
+	m.HandleFunc("GET /deploys", s.getDeploys)
+	m.HandleFunc("DELETE /deploys", s.deleteDeploys)
+	m.HandleFunc("GET /deploys/{id}", s.getDeploy)
+	m.HandleFunc("GET /deploys/{id}/logs", s.getDeployLogs)
+	m.HandleFunc("POST /deploys/{id}/cancel", s.postDeployCancel)
 	return m
 }
 

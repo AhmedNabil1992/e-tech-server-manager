@@ -14,6 +14,7 @@ import (
 
 	"servergate/internal/auth"
 	"servergate/internal/config"
+	"servergate/internal/deploy"
 	"servergate/internal/fleet"
 	"servergate/internal/httpx"
 	"servergate/internal/store"
@@ -24,6 +25,7 @@ type Server struct {
 	st       *store.Store
 	node     http.Handler // the core's own server
 	fleet    *fleet.Manager
+	apps     *deploy.Manager
 	acme     http.HandlerFunc
 	static   fs.FS
 	sessions *auth.Sessions
@@ -50,6 +52,9 @@ func New(ctx context.Context, d Deps) *Server {
 		limiter:  auth.NewLimiter(8, 15*time.Minute),
 	}
 	s.reloadAllowlist()
+	s.apps = deploy.NewManager(ctx, d.Store, nodeCaller{s}, s.notifyDeploy)
+	s.apps.Resume()
+	go s.apps.Run(ctx)
 	go func() {
 		t := time.NewTicker(10 * time.Minute)
 		defer t.Stop()
@@ -154,7 +159,8 @@ func (s *Server) wrap(next http.Handler) http.Handler {
 		h.Set("X-Frame-Options", "DENY")
 		h.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
 		p := r.URL.Path
-		public := p == "/healthz" || strings.HasPrefix(p, "/.well-known/acme-challenge/")
+		// Webhooks come from the git host, signed with the app's secret.
+		public := p == "/healthz" || strings.HasPrefix(p, "/.well-known/acme-challenge/") || strings.HasPrefix(p, "/hooks/")
 		if !public && !s.ipAllowed(s.clientIP(r)) {
 			http.Error(w, "Forbidden", http.StatusForbidden)
 			return

@@ -103,9 +103,13 @@ func (c *Client) PullImage(ctx context.Context, ref string) error {
 	}
 }
 
-// ContainersWithLabel lists containers, stopped ones too, that carry label=value.
+// ContainersWithLabel lists containers, stopped ones too, that carry label=value, or
+// the label with any value when value is "".
 func (c *Client) ContainersWithLabel(ctx context.Context, label, value string) ([]Container, error) {
-	f, _ := json.Marshal(map[string][]string{"label": {label + "=" + value}})
+	if value != "" {
+		label += "=" + value
+	}
+	f, _ := json.Marshal(map[string][]string{"label": {label}})
 	var out []Container
 	return out, c.do(ctx, http.MethodGet, "/containers/json?all=1&filters="+url.QueryEscape(string(f)), nil, &out)
 }
@@ -124,6 +128,39 @@ func (c *Client) Create(ctx context.Context, name string, body any) (string, err
 
 func (c *Client) Rename(ctx context.Context, id, name string) error {
 	return c.do(ctx, http.MethodPost, "/containers/"+url.PathEscape(id)+"/rename?name="+url.QueryEscape(name), nil, nil)
+}
+
+// LabelDeploy marks a deploy runner container; its value is the run's ID. Runners are
+// short-lived jobs, not services: the container list and the alerts leave them out.
+const LabelDeploy = "mg-server-gate.deploy"
+
+// Kill sends SIGKILL to a running container.
+func (c *Client) Kill(ctx context.Context, id string) error {
+	return c.do(ctx, http.MethodPost, "/containers/"+url.PathEscape(id)+"/kill", nil, nil)
+}
+
+// PutArchive extracts a tar stream into a container (created or running) at path.
+func (c *Client) PutArchive(ctx context.Context, id, path string, tar io.Reader) error {
+	r, err := http.NewRequestWithContext(ctx, http.MethodPut,
+		base+"/containers/"+url.PathEscape(id)+"/archive?path="+url.QueryEscape(path), tar)
+	if err != nil {
+		return err
+	}
+	r.Header.Set("Content-Type", "application/x-tar")
+	resp, err := c.hc.Do(r)
+	if err != nil {
+		return fmt.Errorf("docker: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+		var m struct{ Message string }
+		if json.Unmarshal(b, &m) != nil || m.Message == "" {
+			m.Message = strings.TrimSpace(string(b))
+		}
+		return &APIError{Status: resp.StatusCode, Message: m.Message}
+	}
+	return nil
 }
 
 // ForceRemove deletes a container even when it runs. Volumes are kept.

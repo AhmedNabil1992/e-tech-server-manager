@@ -21,6 +21,19 @@ func (s *Server) routes(m *http.ServeMux) {
 		m.HandleFunc(method+" /api/s/{sid}/{rest...}", s.authed(s.nodeAPI))
 	}
 
+	// apps deployed from git, and the webhook their git host calls
+	m.HandleFunc("GET /api/apps", s.authed(s.getApps))
+	m.HandleFunc("POST /api/apps", s.authed(s.postApp))
+	m.HandleFunc("GET /api/apps/{id}", s.authed(s.getApp))
+	m.HandleFunc("PUT /api/apps/{id}", s.authed(s.putApp))
+	m.HandleFunc("DELETE /api/apps/{id}", s.authed(s.deleteApp))
+	m.HandleFunc("POST /api/apps/{id}/key", s.authed(s.postAppKey))
+	m.HandleFunc("POST /api/apps/{id}/secret", s.authed(s.postAppSecret))
+	m.HandleFunc("POST /api/apps/{id}/check", s.authed(s.postAppCheck))
+	m.HandleFunc("POST /api/apps/{id}/deploy", s.authed(s.postAppDeploy))
+	m.HandleFunc("POST /api/apps/{id}/cancel", s.authed(s.postAppCancel))
+	m.HandleFunc("POST /hooks/{id}", s.postHook)
+
 	// the gate itself
 	m.HandleFunc("GET /api/security", s.authed(s.getSecurity))
 	m.HandleFunc("PUT /api/security/allowlist", s.authed(s.putAllowlist))

@@ -6,13 +6,14 @@
   Builds linux/amd64 and linux/arm64 images with docker buildx and pushes:
     core   ghcr.io/magdyelsayyad/mg-server-gate         :latest  :sha-<commit>  [:<version>]
     agent  ghcr.io/magdyelsayyad/mg-server-gate-agent   :latest  :sha-<commit>  [:<version>]
+    runner ghcr.io/magdyelsayyad/mg-server-gate-runner  :latest  :sha-<commit>  [:<version>]  (what app deploys run in)
 
   Sign-in: if GHCR_TOKEN is set (a classic token with write:packages), the script signs
   in with it. Otherwise it uses your existing `docker login ghcr.io`, or asks for a token.
   The token is passed to docker on stdin, never on a command line.
 
 .EXAMPLE
-  .\scripts\publish.ps1                     # both packages
+  .\scripts\publish.ps1                     # every package (core, agent, runner)
 .EXAMPLE
   .\scripts\publish.ps1 -Package agent      # only the agent
 .EXAMPLE
@@ -24,8 +25,8 @@
 #>
 [CmdletBinding()]
 param(
-    [ValidateSet('both', 'core', 'agent')]
-    [string]$Package = 'both',
+    [ValidateSet('all', 'both', 'core', 'agent', 'runner')]
+    [string]$Package = 'all',
 
     # Extra version tag, for example 1.2.0 (a leading "v" is dropped).
     [string]$Version = '',
@@ -52,6 +53,7 @@ Set-StrictMode -Version Latest
 $repo = Split-Path -Parent $PSScriptRoot
 $coreImage = "$Registry/$Owner/mg-server-gate"
 $agentImage = "$Registry/$Owner/mg-server-gate-agent"
+$runnerImage = "$Registry/$Owner/mg-server-gate-runner"
 
 function Write-Step([string]$text) { Write-Host "`n==> $text" -ForegroundColor Cyan }
 
@@ -143,7 +145,9 @@ try {
     $targets = switch ($Package) {
         'core' { @(@{ Name = 'core'; Image = $coreImage }) }
         'agent' { @(@{ Name = 'agent'; Image = $agentImage }) }
-        default { @(@{ Name = 'core'; Image = $coreImage }, @{ Name = 'agent'; Image = $agentImage }) }
+        'runner' { @(@{ Name = 'runner'; Image = $runnerImage }) }
+        'both' { @(@{ Name = 'core'; Image = $coreImage }, @{ Name = 'agent'; Image = $agentImage }) }
+        default { @(@{ Name = 'core'; Image = $coreImage }, @{ Name = 'agent'; Image = $agentImage }, @{ Name = 'runner'; Image = $runnerImage }) }
     }
     $published = @()
     foreach ($t in $targets) {

@@ -23,6 +23,7 @@ type Config struct {
 	GateUpstream   string // host:port nginx uses to reach the gate; detected when empty
 	ACMEDirectory  string // ACME directory URL (Let's Encrypt production by default)
 	ACMEEmail      string // optional contact for the ACME account
+	RunnerImage    string // image app deploys run in (git, ssh, docker CLI); default in package deploy
 	AllowedIPs     []netip.Prefix
 	TrustedProxies []netip.Prefix
 	SampleInterval time.Duration
@@ -53,6 +54,7 @@ func LoadCommon() (*Config, error) {
 		GateUpstream:   os.Getenv("GATE_UPSTREAM"),
 		ACMEDirectory:  env("GATE_ACME_DIRECTORY", "https://acme-v02.api.letsencrypt.org/directory"),
 		ACMEEmail:      strings.TrimSpace(os.Getenv("GATE_ACME_EMAIL")),
+		RunnerImage:    strings.TrimSpace(os.Getenv("GATE_RUNNER_IMAGE")),
 	}
 	var err error
 	// nginx reaches the gate over a Docker network, so private ranges are trusted to

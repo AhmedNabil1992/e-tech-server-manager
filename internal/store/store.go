@@ -91,6 +91,79 @@ type State struct {
 
 	// Agent only: the agent's own server certificate.
 	AgentTLS *KeyPair `json:"agentTLS,omitempty"`
+
+	// Core only: apps deployed from git to one or more servers.
+	Apps []App `json:"apps,omitempty"`
+}
+
+// App is a git repository deployed to servers: the core clones or pulls it on each
+// target server and runs the deploy command there.
+type App struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Repo    string `json:"repo"`              // git@host:owner/repo.git or https://host/owner/repo.git
+	Branch  string `json:"branch"`            // the branch that is deployed, and that pushes to trigger
+	Auth    string `json:"auth"`              // key (deploy key) | token (HTTPS token) | none (public)
+	KeyPriv string `json:"keyPriv,omitempty"` // OpenSSH private deploy key
+	KeyPub  string `json:"keyPub,omitempty"`  // its public half, to add to the repository
+	Token   string `json:"token,omitempty"`
+	// KnownHosts pins the git server's SSH host keys (known_hosts lines), learned on
+	// first contact unless the host is a well-known one.
+	KnownHosts string `json:"knownHosts,omitempty"`
+	Dir        string `json:"dir"`     // checkout on each server's host, the same path in the runner
+	Command    string `json:"command"` // run in Dir after every checkout
+	EnvFile    string `json:"envFile,omitempty"`
+	TimeoutMin int    `json:"timeoutMin"`
+
+	WebhookSecret string    `json:"webhookSecret"`
+	Poll          bool      `json:"poll"`
+	PollMinutes   int       `json:"pollMinutes"`
+	Head          string    `json:"head,omitempty"` // last commit seen on Branch
+	HeadSeen      time.Time `json:"headSeen,omitzero"`
+	PollError     string    `json:"pollError,omitempty"`
+	Polled        time.Time `json:"polled,omitzero"`
+
+	Targets []AppTarget `json:"targets"`
+	Created time.Time   `json:"created"`
+	Updated time.Time   `json:"updated"`
+}
+
+// AppTarget is one server an app runs on.
+type AppTarget struct {
+	Server   string     `json:"server"`             // "local" or an agent's ID
+	Auto     bool       `json:"auto"`               // deploy on every push to the branch
+	Deployed string     `json:"deployed,omitempty"` // commit of the last successful deploy
+	At       time.Time  `json:"at,omitzero"`
+	Last     *AppRunRef `json:"last,omitempty"`
+}
+
+// AppRunRef is what the core remembers of the latest deploy on one server.
+type AppRunRef struct {
+	ID       string    `json:"id"`
+	Commit   string    `json:"commit,omitempty"`
+	State    string    `json:"state"` // starting | running | succeeded | failed | canceled
+	Message  string    `json:"message,omitempty"`
+	Trigger  string    `json:"trigger,omitempty"`
+	Started  time.Time `json:"started,omitzero"`
+	Finished time.Time `json:"finished,omitzero"`
+}
+
+func (s *State) App(id string) *App {
+	for i := range s.Apps {
+		if s.Apps[i].ID == id {
+			return &s.Apps[i]
+		}
+	}
+	return nil
+}
+
+func (a *App) Target(server string) *AppTarget {
+	for i := range a.Targets {
+		if a.Targets[i].Server == server {
+			return &a.Targets[i]
+		}
+	}
+	return nil
 }
 
 // KeyPair is a PEM certificate and its PEM private key.

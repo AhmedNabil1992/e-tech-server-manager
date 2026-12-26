@@ -3,6 +3,7 @@ import { api, setAuthLost, field, current, href } from "./lib.js";
 import * as pages from "./pages.js";
 import { servers } from "./servers.js";
 import { dashboard } from "./dashboard.js";
+import { apps } from "./apps.js";
 
 const root = document.getElementById("app");
 
@@ -17,6 +18,7 @@ const NODE_ROUTES = {
 const GLOBAL_ROUTES = {
   dashboard: ["Dashboard", dashboard],
   servers: ["Servers", servers],
+  apps: ["Apps", apps],
   settings: ["Settings", pages.settings],
 };
 

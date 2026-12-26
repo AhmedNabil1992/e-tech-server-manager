@@ -319,6 +319,35 @@ func (m *Manager) do(ctx context.Context, a store.Agent, method, path string, bo
 	return b, nil
 }
 
+// Request calls an agent's node API as the core and returns the agent's status and
+// body as they are, errors included. ctx sets the time limit.
+func (m *Manager) Request(ctx context.Context, id, method, path string, body []byte) (int, []byte, error) {
+	snap := m.st.Snapshot()
+	a := snap.Server(id)
+	if a == nil {
+		return 0, nil, errors.New("server not found")
+	}
+	if a.AgentFP == "" {
+		return 0, nil, errors.New("the agent on " + a.Name + " is not linked yet")
+	}
+	var rd io.Reader
+	if body != nil {
+		rd = bytes.NewReader(body)
+	}
+	req, _ := http.NewRequestWithContext(ctx, method, baseURL(*a)+"/node"+path, rd)
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	req.Header.Set(node.UserHeader, "the core")
+	resp, err := (&http.Client{Transport: m.transport(*a)}).Do(req)
+	if err != nil {
+		return 0, nil, explain(*a, err)
+	}
+	defer resp.Body.Close()
+	b, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	return resp.StatusCode, b, err
+}
+
 // Run polls every agent every interval, and right away after Kick.
 func (m *Manager) Run(ctx context.Context, every time.Duration) {
 	t := time.NewTicker(every)

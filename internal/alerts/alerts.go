@@ -170,6 +170,9 @@ func (m *Manager) Evaluate() {
 
 func containerProblem(c docker.Container, expected map[string]time.Time) string {
 	name := c.Name()
+	if c.Labels[docker.LabelDeploy] != "" {
+		return "" // a deploy runner: a failed deploy is reported by the core, as a deploy
+	}
 	switch {
 	case c.State == "restarting":
 		return fmt.Sprintf("Container %s is restart-looping (%s)", name, c.Status)

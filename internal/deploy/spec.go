@@ -1,0 +1,262 @@
+package deploy
+
+import (
+	"archive/tar"
+	"bytes"
+	"errors"
+	"fmt"
+	"path"
+	"regexp"
+	"strings"
+	"time"
+)
+
+// Spec is one deploy, as the core sends it to a server. It carries the credentials:
+// a server keeps nothing of an app between deploys.
+type Spec struct {
+	App        string `json:"app"`  // app ID
+	Name       string `json:"name"` // app name, for logs
+	Server     string `json:"server,omitempty"`
+	Repo       string `json:"repo"`
+	Branch     string `json:"branch"`
+	Commit     string `json:"commit,omitempty"` // empty: the branch's tip
+	Auth       string `json:"auth"`
+	Key        string `json:"key,omitempty"`
+	Token      string `json:"token,omitempty"`
+	KnownHosts string `json:"knownHosts,omitempty"`
+	Dir        string `json:"dir"`
+	Command    string `json:"command"`
+	EnvFile    string `json:"envFile,omitempty"`
+	TimeoutMin int    `json:"timeoutMin"`
+	Trigger    string `json:"trigger"` // manual | webhook | poll | redeploy
+	User       string `json:"user,omitempty"`
+}
+
+// Run states.
+const (
+	StateStarting  = "starting" // the core is asking the server to start it
+	StateRunning   = "running"
+	StateSucceeded = "succeeded"
+	StateFailed    = "failed"
+	StateCanceled  = "canceled"
+)
+
+// Run is one deploy on one server, as that server reports it.
+type Run struct {
+	ID       string    `json:"id"`
+	App      string    `json:"app"`
+	Commit   string    `json:"commit,omitempty"`
+	Branch   string    `json:"branch,omitempty"`
+	Trigger  string    `json:"trigger,omitempty"`
+	User     string    `json:"user,omitempty"`
+	State    string    `json:"state"`
+	ExitCode int       `json:"exitCode"`
+	Message  string    `json:"message,omitempty"`
+	Started  time.Time `json:"started,omitzero"`
+	Finished time.Time `json:"finished,omitzero"`
+}
+
+// Finished reports whether a state is final.
+func Finished(state string) bool {
+	return state == StateSucceeded || state == StateFailed || state == StateCanceled
+}
+
+const (
+	DefaultCommand = "docker compose up -d --build --remove-orphans"
+	DefaultTimeout = 20
+	MaxTimeout     = 120
+)
+
+var (
+	idRe     = regexp.MustCompile(`^[a-z0-9]{4,32}$`)
+	dirRe    = regexp.MustCompile(`^/[a-zA-Z0-9._/-]+$`)
+	commitRe = regexp.MustCompile(`^[0-9a-f]{7,64}$`)
+)
+
+// System folders an app may not be checked out into, or below.
+var forbidden = []string{"/bin", "/boot", "/dev", "/etc", "/lib", "/lib32", "/lib64", "/libx32", "/proc",
+	"/run", "/sbin", "/sys", "/usr", "/var/lib/docker", "/var/run", "/snap"}
+
+// Exactly these may not be the folder itself, but may hold one.
+var parentsOnly = []string{"/", "/opt", "/srv", "/home", "/root", "/var", "/var/lib", "/tmp", "/mnt", "/data"}
+
+// CheckDir validates the folder an app lives in on a server's host.
+func CheckDir(d string) error {
+	if !dirRe.MatchString(d) || path.Clean(d) != d {
+		return fmt.Errorf("%q: give an absolute folder such as /opt/apps/my-app (letters, digits, . _ - and /)", d)
+	}
+	for _, p := range parentsOnly {
+		if d == p {
+			return fmt.Errorf("%s is too broad: use a folder of its own, such as %s/my-app", d, strings.TrimSuffix(p, "/"))
+		}
+	}
+	for _, p := range forbidden {
+		if d == p || strings.HasPrefix(d, p+"/") {
+			return fmt.Errorf("%s is a system folder: apps cannot live there", p)
+		}
+	}
+	return nil
+}
+
+// Check validates a spec on the server side.
+func (s *Spec) Check() error {
+	if !idRe.MatchString(s.App) {
+		return errors.New("invalid app id")
+	}
+	if _, err := ParseRemote(s.Repo); err != nil {
+		return err
+	}
+	if !ValidBranch(s.Branch) {
+		return fmt.Errorf("invalid branch %q", s.Branch)
+	}
+	if s.Commit != "" && !commitRe.MatchString(s.Commit) {
+		return fmt.Errorf("invalid commit %q", s.Commit)
+	}
+	switch s.Auth {
+	case "key":
+		if s.Key == "" {
+			return errors.New("the deploy key is missing")
+		}
+	case "token":
+		if s.Token == "" {
+			return errors.New("the access token is missing")
+		}
+	case "none":
+	default:
+		return fmt.Errorf("unknown access %q", s.Auth)
+	}
+	if err := CheckDir(s.Dir); err != nil {
+		return err
+	}
+	if strings.TrimSpace(s.Command) == "" || len(s.Command) > 16<<10 {
+		return errors.New("the deploy command must be 1 to 16384 characters")
+	}
+	if len(s.EnvFile) > 64<<10 {
+		return errors.New("the .env file can be at most 64 KB")
+	}
+	if s.TimeoutMin < 1 || s.TimeoutMin > MaxTimeout {
+		s.TimeoutMin = DefaultTimeout
+	}
+	return nil
+}
+
+// runScript is the runner's entry point. It reads its settings from /mg-deploy/vars
+// and the secrets from files, so neither shows in `docker inspect`, and deletes the
+// secrets when it ends.
+const runScript = `#!/bin/sh
+set -eu
+. /mg-deploy/vars
+trap 'rm -f /mg-deploy/key /mg-deploy/basic /mg-deploy/env' EXIT
+say() { printf '==> %s\n' "$*"; }
+
+export HOME=/tmp/mg-home GIT_TERMINAL_PROMPT=0
+mkdir -p "$HOME"
+git config --global --add safe.directory '*'
+git config --global advice.detachedHead false
+git config --global init.defaultBranch "$MG_BRANCH"
+case "$MG_AUTH" in
+key)
+  chmod 600 /mg-deploy/key
+  export GIT_SSH_COMMAND="ssh -i /mg-deploy/key -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/mg-deploy/known_hosts"
+  ;;
+token)
+  export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.$MG_TOKEN_PREFIX.extraHeader" GIT_CONFIG_VALUE_0="Authorization: Basic $(cat /mg-deploy/basic)"
+  ;;
+esac
+
+say "Deploying $MG_NAME ($MG_BRANCH) into $MG_DIR"
+mkdir -p "$MG_DIR"
+cd "$MG_DIR"
+if [ ! -d .git ]; then
+  say "First deploy here: setting up the checkout"
+  git init -q .
+  git remote add origin "$MG_REPO"
+else
+  git remote set-url origin "$MG_REPO"
+fi
+say "Fetching $MG_BRANCH"
+git fetch --prune --no-tags origin "+refs/heads/$MG_BRANCH:refs/remotes/origin/$MG_BRANCH"
+target="origin/$MG_BRANCH"
+if [ -n "$MG_COMMIT" ]; then
+  target="$MG_COMMIT"
+  git cat-file -e "$MG_COMMIT^{commit}" 2>/dev/null || git fetch --no-tags origin "$MG_COMMIT"
+fi
+git checkout -q -f -B "$MG_BRANCH" "$target"
+if [ -f .gitmodules ]; then
+  say "Updating submodules"
+  git submodule sync -q --recursive
+  git submodule update -q --init --recursive
+fi
+MG_COMMIT=$(git rev-parse HEAD)
+export MG_COMMIT
+say "Commit $MG_COMMIT"
+say "$(git log -1 --format='%h %s (%an, %ar)')"
+if [ -f /mg-deploy/env ]; then
+  cp /mg-deploy/env .env
+  chmod 600 .env
+  say "Wrote .env"
+fi
+rm -f /mg-deploy/key /mg-deploy/basic /mg-deploy/env
+say "Running the deploy command"
+if command -v bash >/dev/null 2>&1; then bash -e /mg-deploy/command.sh; else sh -e /mg-deploy/command.sh; fi
+say "Deploy finished"
+`
+
+// CommitPrefix starts the log line where the runner names the commit it checked out.
+const CommitPrefix = "==> Commit "
+
+// Files builds the tar the runner finds at /mg-deploy.
+func (s *Spec) Files() ([]byte, error) {
+	r, _ := ParseRemote(s.Repo)
+	vars := map[string]string{
+		"MG_APP": s.App, "MG_NAME": s.Name, "MG_SERVER": s.Server, "MG_REPO": s.Repo, "MG_BRANCH": s.Branch,
+		"MG_COMMIT": s.Commit, "MG_AUTH": s.Auth, "MG_DIR": s.Dir, "MG_TRIGGER": s.Trigger,
+	}
+	if s.Auth == "token" {
+		vars["MG_TOKEN_PREFIX"] = r.httpPrefix()
+	}
+	var v strings.Builder
+	for _, k := range []string{"MG_APP", "MG_NAME", "MG_SERVER", "MG_REPO", "MG_BRANCH", "MG_COMMIT", "MG_AUTH",
+		"MG_DIR", "MG_TRIGGER", "MG_TOKEN_PREFIX"} {
+		fmt.Fprintf(&v, "%s=%s\nexport %s\n", k, shellQuote(vars[k]), k)
+	}
+	type file struct {
+		name string
+		mode int64
+		body string
+	}
+	files := []file{
+		{"run.sh", 0o755, runScript},
+		{"vars", 0o600, v.String()},
+		{"command.sh", 0o644, strings.ReplaceAll(s.Command, "\r\n", "\n") + "\n"},
+		{"known_hosts", 0o644, KnownHostsFile(s.KnownHosts)},
+	}
+	switch s.Auth {
+	case "key":
+		files = append(files, file{"key", 0o600, strings.TrimSpace(s.Key) + "\n"})
+	case "token":
+		files = append(files, file{"basic", 0o600, BasicAuth(r.Host, s.Token)})
+	}
+	if s.EnvFile != "" {
+		files = append(files, file{"env", 0o600, strings.ReplaceAll(s.EnvFile, "\r\n", "\n")})
+	}
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	now := time.Now()
+	if err := tw.WriteHeader(&tar.Header{Name: "mg-deploy/", Typeflag: tar.TypeDir, Mode: 0o700, ModTime: now}); err != nil {
+		return nil, err
+	}
+	for _, f := range files {
+		if err := tw.WriteHeader(&tar.Header{Name: "mg-deploy/" + f.name, Typeflag: tar.TypeReg, Mode: f.mode,
+			Size: int64(len(f.body)), ModTime: now}); err != nil {
+			return nil, err
+		}
+		if _, err := tw.Write([]byte(f.body)); err != nil {
+			return nil, err
+		}
+	}
+	if err := tw.Close(); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}

@@ -151,14 +151,9 @@ func (s *Node) update(ctx context.Context, apply bool) (state, msg, latest, help
 	if ref == "" || strings.HasPrefix(ref, "sha256:") {
 		return "", "", "", "", errors.New("this container was started from an image ID, not a name: set GATE_IMAGE in .env to update from here")
 	}
-	sock := ""
-	for _, m := range self.Mounts {
-		if m.Destination == s.cfg.DockerSocket {
-			sock = m.Source
-		}
-	}
-	if sock == "" {
-		return "", "", "", "", fmt.Errorf("cannot find where %s comes from on the host", s.cfg.DockerSocket)
+	sock, err := s.hostSocket(ctx)
+	if err != nil {
+		return "", "", "", "", err
 	}
 	// Keep the running image findable once its tag moves to the newer pull.
 	if err := s.dc.Tag(ctx, self.Image, docker.Repo(ref), selfupdate.PreviousTag); err != nil {

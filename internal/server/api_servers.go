@@ -29,6 +29,12 @@ func (s *Server) nodeAPI(w http.ResponseWriter, r *http.Request, u store.User) {
 	r2 := r.Clone(r.Context())
 	r2.URL.Path, r2.URL.RawPath = "/"+r.PathValue("rest"), ""
 	r2.Header.Set(node.UserHeader, u.Name)
+	// Deploys start from the app on the core (/api/apps/{id}/deploy), which holds its
+	// credentials and records the outcome; the panel only reads them per server.
+	if rest := r.PathValue("rest"); rest == "deploys" && (r.Method == http.MethodPost || r.Method == http.MethodDelete) {
+		writeErr(w, http.StatusConflict, "start deploys from the app on the Apps page")
+		return
+	}
 	if sid == fleet.LocalID {
 		s.node.ServeHTTP(w, r2)
 		return
@@ -245,6 +251,9 @@ func (s *Server) deleteServer(w http.ResponseWriter, r *http.Request, _ store.Us
 		st.Servers = slices.DeleteFunc(st.Servers, func(a store.Agent) bool { return a.ID == id })
 		if len(st.Servers) == n {
 			return errors.New("server not found")
+		}
+		for i := range st.Apps { // its apps stay on it, but are no longer deployed there
+			st.Apps[i].Targets = slices.DeleteFunc(st.Apps[i].Targets, func(t store.AppTarget) bool { return t.Server == id })
 		}
 		return nil
 	}); err != nil {

@@ -1,8 +1,9 @@
 name: MG Server Gate images
 
-# Builds this repo and publishes two images for linux/amd64 and linux/arm64:
-#   ghcr.io/magdyelsayyad/mg-server-gate        the core (panel)
-#   ghcr.io/magdyelsayyad/mg-server-gate-agent  the agent for every other server
+# Builds this repo and publishes three images for linux/amd64 and linux/arm64:
+#   ghcr.io/magdyelsayyad/mg-server-gate         the core (panel)
+#   ghcr.io/magdyelsayyad/mg-server-gate-agent   the agent for every other server
+#   ghcr.io/magdyelsayyad/mg-server-gate-runner  what app deploys run in (git, ssh, docker CLI)
 # Servers install them with `docker run ... setup`.
 #   push to master                            -> :latest and :sha-<short> (shown as the version)
 #   tag v1.2.3                                -> :1.2.3 and :sha-<short>
@@ -36,6 +37,8 @@ jobs:
             image: ghcr.io/magdyelsayyad/mg-server-gate
           - target: agent
             image: ghcr.io/magdyelsayyad/mg-server-gate-agent
+          - target: runner
+            image: ghcr.io/magdyelsayyad/mg-server-gate-runner
     steps:
       - uses: actions/checkout@v4
 

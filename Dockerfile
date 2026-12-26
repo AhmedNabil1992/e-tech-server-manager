@@ -4,6 +4,7 @@
 #
 #   core (default):  docker build -t mg-server-gate .
 #   agent:           docker build --target agent -t mg-server-gate-agent .
+#   deploy runner:   docker build --target runner -t mg-server-gate-runner .
 FROM --platform=$BUILDPLATFORM golang:1.26-alpine AS build
 WORKDIR /src
 COPY go.mod go.sum ./
@@ -31,6 +32,14 @@ ENV GOMEMLIMIT=48MiB GOGC=75
 EXPOSE 7443
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s CMD ["/mg-agent", "healthcheck"]
 ENTRYPOINT ["/mg-agent"]
+
+# What app deploys run in: one short-lived container per deploy, started by the core
+# or an agent with the host's Docker socket and the app's folder. docker:cli brings
+# the docker CLI with the compose and buildx plugins.
+FROM docker:cli AS runner
+ARG VERSION=dev
+LABEL org.opencontainers.image.version=$VERSION
+RUN apk add --no-cache git openssh-client bash curl ca-certificates
 
 # The core is the last stage, so a plain `docker build` makes it.
 FROM gcr.io/distroless/static-debian12 AS core
