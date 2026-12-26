@@ -109,11 +109,12 @@ type App struct {
 	Token   string `json:"token,omitempty"`
 	// KnownHosts pins the git server's SSH host keys (known_hosts lines), learned on
 	// first contact unless the host is a well-known one.
-	KnownHosts string `json:"knownHosts,omitempty"`
-	Dir        string `json:"dir"`     // checkout on each server's host, the same path in the runner
-	Command    string `json:"command"` // run in Dir after every checkout
-	EnvFile    string `json:"envFile,omitempty"`
-	TimeoutMin int    `json:"timeoutMin"`
+	KnownHosts string   `json:"knownHosts,omitempty"`
+	Dir        string   `json:"dir"`     // checkout on each server's host, the same path in the runner
+	Command    string   `json:"command"` // run in Dir after every checkout
+	EnvFile    string   `json:"envFile,omitempty"`
+	Env        []AppEnv `json:"env,omitempty"` // exported to Command
+	TimeoutMin int      `json:"timeoutMin"`
 
 	WebhookSecret string    `json:"webhookSecret"`
 	Poll          bool      `json:"poll"`
@@ -128,10 +129,19 @@ type App struct {
 	Updated time.Time   `json:"updated"`
 }
 
+// AppEnv is an environment variable of an app's deploy command. The panel never shows
+// a secret one's value again once it is saved.
+type AppEnv struct {
+	Name   string `json:"name"`
+	Value  string `json:"value"`
+	Secret bool   `json:"secret,omitempty"`
+}
+
 // AppTarget is one server an app runs on.
 type AppTarget struct {
 	Server   string     `json:"server"`             // "local" or an agent's ID
 	Auto     bool       `json:"auto"`               // deploy on every push to the branch
+	Env      []AppEnv   `json:"env,omitempty"`      // this server's own: added to App.Env, replacing a variable of the same name
 	Deployed string     `json:"deployed,omitempty"` // commit of the last successful deploy
 	At       time.Time  `json:"at,omitzero"`
 	Last     *AppRunRef `json:"last,omitempty"`

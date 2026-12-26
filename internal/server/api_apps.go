@@ -105,9 +105,10 @@ func (s *Server) notifyDeploy(server, msg string, ok bool) {
 
 type targetView struct {
 	store.AppTarget
-	Name    string `json:"name"`
-	Missing bool   `json:"missing,omitempty"` // the server was removed from the core
-	Queued  string `json:"queued,omitempty"`
+	Env     []envView `json:"env"` // shadows AppTarget.Env, whose secrets the panel never gets
+	Name    string    `json:"name"`
+	Missing bool      `json:"missing,omitempty"` // the server was removed from the core
+	Queued  string    `json:"queued,omitempty"`
 }
 
 type appView struct {
@@ -122,6 +123,7 @@ type appView struct {
 	Dir           string       `json:"dir"`
 	Command       string       `json:"command"`
 	EnvFile       string       `json:"envFile,omitempty"`
+	Env           []envView    `json:"env"`
 	TimeoutMin    int          `json:"timeoutMin"`
 	WebhookPath   string       `json:"webhookPath"`
 	WebhookSecret string       `json:"webhookSecret"`
@@ -136,14 +138,35 @@ type appView struct {
 	Updated       time.Time    `json:"updated"`
 }
 
+// envView is one environment variable as the panel sees it: a secret's value is left out.
+type envView struct {
+	Name   string `json:"name"`
+	Value  string `json:"value"`
+	Secret bool   `json:"secret,omitempty"`
+	Set    bool   `json:"set,omitempty"` // a secret has a saved value
+}
+
+func envViews(list []store.AppEnv) []envView {
+	out := make([]envView, 0, len(list))
+	for _, e := range list {
+		ev := envView{Name: e.Name, Secret: e.Secret, Value: e.Value}
+		if e.Secret {
+			ev.Value, ev.Set = "", e.Value != ""
+		}
+		out = append(out, ev)
+	}
+	return out
+}
+
 func (s *Server) appView(snap *store.State, a store.App) appView {
 	v := appView{ID: a.ID, Name: a.Name, Repo: a.Repo, Branch: a.Branch, Auth: a.Auth, KeyPub: a.KeyPub,
 		HasToken: a.Token != "", KnownHosts: a.KnownHosts, Dir: a.Dir, Command: a.Command, EnvFile: a.EnvFile,
 		TimeoutMin: a.TimeoutMin, WebhookPath: "/hooks/" + a.ID, WebhookSecret: a.WebhookSecret, Poll: a.Poll,
 		PollMinutes: a.PollMinutes, Head: a.Head, HeadSeen: a.HeadSeen, PollError: a.PollError, Polled: a.Polled,
-		Created: a.Created, Updated: a.Updated, Targets: []targetView{}}
+		Created: a.Created, Updated: a.Updated, Targets: []targetView{}, Env: envViews(a.Env)}
 	for _, t := range a.Targets {
-		tv := targetView{AppTarget: t, Queued: s.apps.Queued(a.ID, t.Server)}
+		tv := targetView{AppTarget: t, Env: envViews(t.Env), Queued: s.apps.Queued(a.ID, t.Server)}
+		tv.AppTarget.Env = nil
 		if t.Server == fleet.LocalID {
 			tv.Name = "This server (core)"
 		} else if x := snap.Server(t.Server); x != nil {
@@ -179,22 +202,71 @@ func (s *Server) getApp(w http.ResponseWriter, r *http.Request, _ store.User) {
 // ---- create, change, delete ---------------------------------------------------------
 
 type appInput struct {
-	Name            string `json:"name"`
-	Repo            string `json:"repo"`
-	Branch          string `json:"branch"`
-	Auth            string `json:"auth"`
-	Token           string `json:"token"` // empty keeps the saved token
-	Dir             string `json:"dir"`
-	Command         string `json:"command"`
-	EnvFile         string `json:"envFile"`
-	TimeoutMin      int    `json:"timeoutMin"`
-	Poll            bool   `json:"poll"`
-	PollMinutes     int    `json:"pollMinutes"`
-	ClearKnownHosts bool   `json:"clearKnownHosts"`
+	Name            string     `json:"name"`
+	Repo            string     `json:"repo"`
+	Branch          string     `json:"branch"`
+	Auth            string     `json:"auth"`
+	Token           string     `json:"token"` // empty keeps the saved token
+	Dir             string     `json:"dir"`
+	Command         string     `json:"command"`
+	EnvFile         string     `json:"envFile"`
+	Env             []envInput `json:"env"`
+	TimeoutMin      int        `json:"timeoutMin"`
+	Poll            bool       `json:"poll"`
+	PollMinutes     int        `json:"pollMinutes"`
+	ClearKnownHosts bool       `json:"clearKnownHosts"`
 	Targets         []struct {
-		Server string `json:"server"`
-		Auto   bool   `json:"auto"`
+		Server string     `json:"server"`
+		Auto   bool       `json:"auto"`
+		Env    []envInput `json:"env"` // this server's own variables
 	} `json:"targets"`
+}
+
+type envInput struct {
+	Name   string `json:"name"`
+	Value  string `json:"value"` // empty for a secret keeps its saved value
+	Secret bool   `json:"secret"`
+}
+
+// checkEnv tidies and validates a list of variables from the panel.
+func checkEnv(list []envInput) error {
+	vars := make([]deploy.EnvVar, len(list))
+	for i := range list {
+		list[i].Name = strings.TrimSpace(list[i].Name)
+		list[i].Value = strings.ReplaceAll(list[i].Value, "\r\n", "\n")
+		vars[i] = deploy.EnvVar{Name: list[i].Name, Value: list[i].Value}
+	}
+	return deploy.CheckEnv(vars)
+}
+
+// applyEnv turns variables from the panel into stored ones. The panel never gets a
+// secret back, so it sends it empty: that keeps the value saved under its name in old.
+func applyEnv(old []store.AppEnv, list []envInput) []store.AppEnv {
+	saved := map[string]string{}
+	for _, e := range old {
+		if e.Secret {
+			saved[e.Name] = e.Value
+		}
+	}
+	out := make([]store.AppEnv, 0, len(list))
+	for _, e := range list {
+		v := e.Value
+		if e.Secret && v == "" {
+			v = saved[e.Name]
+		}
+		out = append(out, store.AppEnv{Name: e.Name, Value: v, Secret: e.Secret})
+	}
+	return out
+}
+
+func serverName(snap *store.State, id string) string {
+	if id == fleet.LocalID {
+		return "this server"
+	}
+	if x := snap.Server(id); x != nil {
+		return x.Name
+	}
+	return id
 }
 
 var nameBad = regexp.MustCompile(`[\x00-\x1f<>]`)
@@ -247,6 +319,9 @@ func (in *appInput) check(snap *store.State, self string) error {
 	if len(in.EnvFile) > 64<<10 {
 		return errors.New("the .env file can be at most 64 KB")
 	}
+	if err := checkEnv(in.Env); err != nil {
+		return err
+	}
 	if in.TimeoutMin == 0 {
 		in.TimeoutMin = deploy.DefaultTimeout
 	}
@@ -268,6 +343,9 @@ func (in *appInput) check(snap *store.State, self string) error {
 		if t.Server != fleet.LocalID && snap.Server(t.Server) == nil {
 			return fmt.Errorf("server %q does not exist", t.Server)
 		}
+		if err := checkEnv(t.Env); err != nil {
+			return fmt.Errorf("variables of %s: %w", serverName(snap, t.Server), err)
+		}
 	}
 	// Two apps in one folder of one server would overwrite each other.
 	for _, o := range snap.Apps {
@@ -288,6 +366,7 @@ func (in *appInput) apply(a *store.App) error {
 	a.Name, a.Repo, a.Branch, a.Auth = in.Name, in.Repo, in.Branch, in.Auth
 	a.Dir, a.Command, a.EnvFile, a.TimeoutMin = in.Dir, in.Command, in.EnvFile, in.TimeoutMin
 	a.Poll, a.PollMinutes = in.Poll, in.PollMinutes
+	a.Env = applyEnv(a.Env, in.Env)
 	if in.Token != "" {
 		a.Token = in.Token
 	}
@@ -313,6 +392,11 @@ func (in *appInput) apply(a *store.App) error {
 			nt = *old
 		}
 		nt.Auto = t.Auto
+		nt.Env = applyEnv(nt.Env, t.Env)
+		// What one deploy gets, the app's and the server's together, must fit too.
+		if err := deploy.CheckEnv(deploy.MergeEnv(deploy.EnvVars(a.Env), deploy.EnvVars(nt.Env))); err != nil {
+			return fmt.Errorf("with this server's own variables: %w", err)
+		}
 		targets = append(targets, nt)
 	}
 	a.Targets = targets

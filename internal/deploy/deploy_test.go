@@ -10,10 +10,13 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -270,6 +273,7 @@ func TestHeadSSH(t *testing.T) {
 func TestSpecFiles(t *testing.T) {
 	s := Spec{App: "abcd1234", Name: "it's my app", Repo: "https://github.com/o/r.git", Branch: "master", Auth: "token",
 		Token: "ghp_secret", Dir: "/opt/apps/site", Command: "docker compose up -d\r\n./after.sh", EnvFile: "A=1\r\n",
+		Env:        []EnvVar{{Name: "API_URL", Value: "https://x/?a=1&b='2'"}, {Name: "MULTI", Value: "line1\nline $2 `x`"}},
 		TimeoutMin: 5, Trigger: "manual"}
 	if err := s.Check(); err != nil {
 		t.Fatal(err)
@@ -310,6 +314,63 @@ func TestSpecFiles(t *testing.T) {
 	}
 	if _, ok := files["key"]; ok {
 		t.Errorf("token deploy carries a key file")
+	}
+	if modes["envvars"] != 0o600 || strings.Contains(files["vars"], "API_URL") {
+		t.Errorf("variables must be only in the envvars file (0600)")
+	}
+	if !strings.Contains(files["run.sh"], "/mg-deploy/envvars") {
+		t.Errorf("run.sh does not load or delete envvars")
+	}
+	// The values reach a shell unchanged.
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("no sh to source the variables with")
+	}
+	f := filepath.Join(t.TempDir(), "envvars")
+	if err := os.WriteFile(f, []byte(files["envvars"]), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := exec.Command(sh, "-c", `. "$0"; sh -c 'printf "%s|%s|" "$API_URL" "$MULTI"'; printf %s "$MG_ENV_NAMES"`, f).Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "https://x/?a=1&b='2'|line1\nline $2 `x`|API_URL, MULTI"; string(out) != want {
+		t.Errorf("sourced %q, want %q", out, want)
+	}
+}
+
+func TestEnvFor(t *testing.T) {
+	a := &store.App{Env: []store.AppEnv{{Name: "A", Value: "app"}, {Name: "B", Value: "app"}},
+		Targets: []store.AppTarget{{Server: "s1", Env: []store.AppEnv{{Name: "B", Value: "s1", Secret: true}, {Name: "C", Value: "s1"}}}, {Server: "s2"}}}
+	got := fmt.Sprint(EnvFor(a, "s1"))
+	if want := "[{A app} {B s1} {C s1}]"; got != want {
+		t.Errorf("s1: %s, want %s", got, want)
+	}
+	if got, want := fmt.Sprint(EnvFor(a, "s2")), "[{A app} {B app}]"; got != want {
+		t.Errorf("s2: %s, want %s", got, want)
+	}
+	if got := EnvFor(&store.App{}, "s1"); got != nil {
+		t.Errorf("no variables: %v", got)
+	}
+	if s := SpecFor(a, "s1", "one", "", "manual", ""); fmt.Sprint(s.Env) != "[{A app} {B s1} {C s1}]" {
+		t.Errorf("spec: %v", s.Env)
+	}
+}
+
+func TestCheckEnv(t *testing.T) {
+	ok := [][]EnvVar{nil, {{Name: "A", Value: ""}}, {{Name: "_x9", Value: "v"}, {Name: "NODE_ENV", Value: "production"}}}
+	for _, v := range ok {
+		if err := CheckEnv(v); err != nil {
+			t.Errorf("%v: %v", v, err)
+		}
+	}
+	bad := [][]EnvVar{{{Name: ""}}, {{Name: "9A"}}, {{Name: "A-B"}}, {{Name: "A B"}}, {{Name: "PATH"}}, {{Name: "home"}},
+		{{Name: "MG_COMMIT"}}, {{Name: "GIT_SSH_COMMAND"}}, {{Name: "DOCKER_HOST"}}, {{Name: "A"}, {Name: "A"}},
+		{{Name: "A", Value: "x\x00y"}}, {{Name: "A", Value: strings.Repeat("x", MaxEnvSize)}}}
+	for _, v := range bad {
+		if err := CheckEnv(v); err == nil {
+			t.Errorf("%v: accepted", v)
+		}
 	}
 }
 

@@ -191,7 +191,47 @@ func (m *Manager) learn(appID, line string) {
 func SpecFor(a *store.App, server, serverName, commit, trigger, user string) Spec {
 	return Spec{App: a.ID, Name: a.Name, Server: serverName, Repo: a.Repo, Branch: a.Branch, Commit: commit,
 		Auth: a.Auth, Key: a.KeyPriv, Token: a.Token, KnownHosts: a.KnownHosts, Dir: a.Dir, Command: a.Command,
-		EnvFile: a.EnvFile, TimeoutMin: a.TimeoutMin, Trigger: trigger, User: user}
+		EnvFile: a.EnvFile, Env: EnvFor(a, server), TimeoutMin: a.TimeoutMin, Trigger: trigger, User: user}
+}
+
+// EnvFor returns the environment of a deploy of a to server: the app's variables, with
+// the server's own added or replacing those of the same name.
+func EnvFor(a *store.App, server string) []EnvVar {
+	var own []store.AppEnv
+	if t := a.Target(server); t != nil {
+		own = t.Env
+	}
+	return MergeEnv(EnvVars(a.Env), EnvVars(own))
+}
+
+// EnvVars drops what a deploy does not need of stored variables.
+func EnvVars(list []store.AppEnv) []EnvVar {
+	out := make([]EnvVar, len(list))
+	for i, e := range list {
+		out[i] = EnvVar{Name: e.Name, Value: e.Value}
+	}
+	return out
+}
+
+// MergeEnv returns base with over applied: a variable of over replaces the one of the
+// same name in base, in its place, and the others follow base's.
+func MergeEnv(base, over []EnvVar) []EnvVar {
+	if len(base)+len(over) == 0 {
+		return nil
+	}
+	out := make([]EnvVar, 0, len(base)+len(over))
+	at := map[string]int{}
+	for _, l := range [][]EnvVar{base, over} {
+		for _, e := range l {
+			if i, ok := at[e.Name]; ok {
+				out[i].Value = e.Value
+				continue
+			}
+			at[e.Name] = len(out)
+			out = append(out, e)
+		}
+	}
+	return out
 }
 
 func (m *Manager) once(appID, server string, req request) {

@@ -216,6 +216,15 @@ label.check input { margin-top: 2px; flex: none; }
 label.check .hint { display: block; color: var(--text-2); font-size: 12px; }
 .form { display: grid; gap: 14px; }
 .form-row { display: grid; grid-template-columns: 1fr 140px; gap: 10px; }
+.env-list { gap: 6px; }
+.env-row { display: grid; grid-template-columns: minmax(110px, 2fr) 3fr auto auto; gap: 6px; align-items: center; }
+.env-row label.check { align-items: center; white-space: nowrap; }
+.env-row label.check input { margin-top: 0; }
+@media (max-width: 520px) { .env-row { grid-template-columns: 1fr auto auto; } .env-row > :first-child { grid-column: 1 / -1; } }
+.target-env { margin: -4px 0 4px 26px; }
+.target-env > .stack { margin-top: 8px; }
+.log-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
+.log-head .spacer { flex: 1; }
 .form-actions { display: flex; gap: 8px; justify-content: flex-end; padding-top: 4px; }
 fieldset { border: 1px solid var(--border); border-radius: var(--r); padding: 12px 14px 14px; margin: 0; display: grid; gap: 12px; }
 legend { padding: 0 6px; font-size: 12.5px; font-weight: 600; color: var(--text-2); }

@@ -14,22 +14,70 @@ import (
 // Spec is one deploy, as the core sends it to a server. It carries the credentials:
 // a server keeps nothing of an app between deploys.
 type Spec struct {
-	App        string `json:"app"`  // app ID
-	Name       string `json:"name"` // app name, for logs
-	Server     string `json:"server,omitempty"`
-	Repo       string `json:"repo"`
-	Branch     string `json:"branch"`
-	Commit     string `json:"commit,omitempty"` // empty: the branch's tip
-	Auth       string `json:"auth"`
-	Key        string `json:"key,omitempty"`
-	Token      string `json:"token,omitempty"`
-	KnownHosts string `json:"knownHosts,omitempty"`
-	Dir        string `json:"dir"`
-	Command    string `json:"command"`
-	EnvFile    string `json:"envFile,omitempty"`
-	TimeoutMin int    `json:"timeoutMin"`
-	Trigger    string `json:"trigger"` // manual | webhook | poll | redeploy
-	User       string `json:"user,omitempty"`
+	App        string   `json:"app"`  // app ID
+	Name       string   `json:"name"` // app name, for logs
+	Server     string   `json:"server,omitempty"`
+	Repo       string   `json:"repo"`
+	Branch     string   `json:"branch"`
+	Commit     string   `json:"commit,omitempty"` // empty: the branch's tip
+	Auth       string   `json:"auth"`
+	Key        string   `json:"key,omitempty"`
+	Token      string   `json:"token,omitempty"`
+	KnownHosts string   `json:"knownHosts,omitempty"`
+	Dir        string   `json:"dir"`
+	Command    string   `json:"command"`
+	EnvFile    string   `json:"envFile,omitempty"`
+	Env        []EnvVar `json:"env,omitempty"` // exported to Command
+	TimeoutMin int      `json:"timeoutMin"`
+	Trigger    string   `json:"trigger"` // manual | webhook | poll | redeploy
+	User       string   `json:"user,omitempty"`
+}
+
+// EnvVar is an environment variable of the deploy command.
+type EnvVar struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
+}
+
+const (
+	MaxEnvVars = 200
+	MaxEnvSize = 64 << 10 // names and values together
+)
+
+var envNameRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`)
+
+// Names the runner itself depends on.
+var envReserved = map[string]bool{"HOME": true, "PATH": true, "PWD": true, "OLDPWD": true, "SHELL": true, "IFS": true,
+	"DOCKER_HOST": true, "SSH_AUTH_SOCK": true}
+
+// CheckEnv validates the environment variables of a deploy command.
+func CheckEnv(vars []EnvVar) error {
+	if len(vars) > MaxEnvVars {
+		return fmt.Errorf("at most %d environment variables", MaxEnvVars)
+	}
+	seen := map[string]bool{}
+	size := 0
+	for _, v := range vars {
+		if !envNameRe.MatchString(v.Name) {
+			return fmt.Errorf("%q is not a valid variable name: use letters, digits and _, not starting with a digit", v.Name)
+		}
+		up := strings.ToUpper(v.Name)
+		if envReserved[up] || strings.HasPrefix(up, "MG_") || strings.HasPrefix(up, "GIT_") {
+			return fmt.Errorf("%s is reserved for the deploy runner: choose another name", v.Name)
+		}
+		if seen[v.Name] {
+			return fmt.Errorf("the variable %s is listed twice", v.Name)
+		}
+		seen[v.Name] = true
+		if strings.ContainsRune(v.Value, 0) {
+			return fmt.Errorf("the value of %s contains a NUL character", v.Name)
+		}
+		size += len(v.Name) + len(v.Value)
+	}
+	if size > MaxEnvSize {
+		return errors.New("the environment variables can be at most 64 KB together")
+	}
+	return nil
 }
 
 // Run states.
@@ -134,6 +182,9 @@ func (s *Spec) Check() error {
 	if len(s.EnvFile) > 64<<10 {
 		return errors.New("the .env file can be at most 64 KB")
 	}
+	if err := CheckEnv(s.Env); err != nil {
+		return err
+	}
 	if s.TimeoutMin < 1 || s.TimeoutMin > MaxTimeout {
 		s.TimeoutMin = DefaultTimeout
 	}
@@ -146,7 +197,7 @@ func (s *Spec) Check() error {
 const runScript = `#!/bin/sh
 set -eu
 . /mg-deploy/vars
-trap 'rm -f /mg-deploy/key /mg-deploy/basic /mg-deploy/env' EXIT
+trap 'rm -f /mg-deploy/key /mg-deploy/basic /mg-deploy/env /mg-deploy/envvars' EXIT
 say() { printf '==> %s\n' "$*"; }
 
 export HOME=/tmp/mg-home GIT_TERMINAL_PROMPT=0
@@ -196,7 +247,12 @@ if [ -f /mg-deploy/env ]; then
   chmod 600 .env
   say "Wrote .env"
 fi
-rm -f /mg-deploy/key /mg-deploy/basic /mg-deploy/env
+if [ -f /mg-deploy/envvars ]; then
+  # Set only now, so they cannot change how git fetched the code.
+  . /mg-deploy/envvars
+  say "Environment: $MG_ENV_NAMES"
+fi
+rm -f /mg-deploy/key /mg-deploy/basic /mg-deploy/env /mg-deploy/envvars
 say "Running the deploy command"
 if command -v bash >/dev/null 2>&1; then bash -e /mg-deploy/command.sh; else sh -e /mg-deploy/command.sh; fi
 say "Deploy finished"
@@ -239,6 +295,16 @@ func (s *Spec) Files() ([]byte, error) {
 	}
 	if s.EnvFile != "" {
 		files = append(files, file{"env", 0o600, strings.ReplaceAll(s.EnvFile, "\r\n", "\n")})
+	}
+	if len(s.Env) > 0 {
+		var e strings.Builder
+		names := make([]string, 0, len(s.Env))
+		for _, ev := range s.Env {
+			fmt.Fprintf(&e, "%s=%s\nexport %s\n", ev.Name, shellQuote(ev.Value), ev.Name)
+			names = append(names, ev.Name)
+		}
+		fmt.Fprintf(&e, "MG_ENV_NAMES=%s\n", shellQuote(strings.Join(names, ", ")))
+		files = append(files, file{"envvars", 0o600, e.String()})
 	}
 	var buf bytes.Buffer
 	tw := tar.NewWriter(&buf)

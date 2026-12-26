@@ -427,8 +427,9 @@ The **Apps** page deploys git repositories to your servers: the core's own and a
    - **Public repository:** no sign-in.
 2. **Folder:** where the checkout lives on each server's host, for example `/opt/apps/shop`. The first deploy creates it. Files git doesn't track (a `.env`, data folders) are left alone on every deploy.
 3. **Deploy command:** runs in that folder after the checkout. The default is `docker compose up -d --build --remove-orphans`. For your own script, write `./deploy.sh` (or `bash deploy.sh`). Lines run in order and the deploy stops at the first that fails. `MG_COMMIT`, `MG_BRANCH`, `MG_APP` and `MG_SERVER` are set.
-4. **.env file** (optional): written as `.env` in the folder before every deploy. Leave it empty to keep a `.env` you put on the server by hand.
-5. **Servers:** tick each server the app runs on. **Auto-deploy on push** decides which of them get every push to the branch. The others are deployed only when you press **Deploy**, which lets you, for example, auto-deploy staging and deploy production by hand.
+4. **Environment variables** (optional): `NAME` / value pairs set for the deploy command only. Build steps see them, and docker compose fills `${NAME}` in the compose file with them (build args included). They are not written to disk, and the log lists only their names. Tick **Secret** to hide a value in the panel once saved; leave a saved secret's box empty to keep it. Paste `KEY=value` lines into a name box to add many at once. Names starting with `MG_` or `GIT_`, and `PATH`, `HOME` and `DOCKER_HOST`, are reserved. Every server gets these; to give one server its own values, open **Variables only for …** under that server in **Servers**: its variables are added on that server, and one with the same name as an app variable replaces it there (for example a different `API_URL` on staging and production).
+5. **.env file** (optional): written as `.env` in the folder before every deploy. Leave it empty to keep a `.env` you put on the server by hand.
+6. **Servers:** tick each server the app runs on. **Auto-deploy on push** decides which of them get every push to the branch. The others are deployed only when you press **Deploy**, which lets you, for example, auto-deploy staging and deploy production by hand.
 
 Press **Test access** in the app to check that the gate can read the branch.
 

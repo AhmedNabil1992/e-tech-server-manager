@@ -68,7 +68,9 @@ export function apps(root, app) {
         h("td", {}, h("a", { href: "#/apps", class: "cell-main", onclick: e => { e.preventDefault(); showApp(a.id, app, load); } }, a.name),
           h("div", { class: "cell-sub mono" }, a.repo), h("div", { class: "cell-sub" }, `branch ${a.branch}`, a.head ? ` · at ${short(a.head)}` : "")),
         h("td", {}, a.targets.length ? h("div", { class: "stack" }, a.targets.map(t => h("div", {},
-          h("div", { class: "row" }, h("span", {}, t.name), runBadge(t), t.auto ? h("span", { class: "chip" }, "auto") : null),
+          h("div", { class: "row" }, h("span", {}, t.name), runBadge(t), t.auto ? h("span", { class: "chip" }, "auto") : null,
+            t.last?.id && !t.missing ? h("button", { class: "ghost sm", type: "button", "aria-label": `Deploy log of ${a.name} on ${t.name}`,
+              onclick: () => runLog(t.server, t.name, t.last.id) }, icon("logs"), "Log") : null),
           t.queued ? h("div", { class: "cell-sub" }, `then ${t.queued === "latest" ? "the latest commit" : short(t.queued)}`) : null,
           t.last?.state === "failed" ? h("div", { class: "error-text" }, t.last.message) : null,
           t.last && !running(t) && t.last.finished ? h("div", { class: "cell-sub" }, `${triggerText[t.last.trigger] || t.last.trigger} · ${ago(t.last.finished)}`) : null)))
@@ -99,8 +101,17 @@ async function deployNow(a, servers, done, commit) {
   try {
     const r = await api.post(`/api/apps/${encodeURIComponent(a.id)}/deploy`, { servers: servers || [], commit: commit || "" });
     toast(`Deploying ${a.name} to ${r.servers} server${r.servers > 1 ? "s" : ""}`);
+    done?.();
+    return true;
   } catch (e) { fail(e); }
   done?.();
+  return false;
+}
+
+// deployAndWatch deploys to one server and opens the live log once the run starts.
+async function deployAndWatch(a, t, done, commit) {
+  const before = t.last ? { id: t.last.id, started: t.last.started } : null;
+  if (await deployNow(a, [t.server], done, commit)) watchNewRun(a.id, t.server, before, t.name);
 }
 
 async function removeApp(a, done) {
@@ -130,14 +141,14 @@ function showApp(id, app, refresh) {
     const rows = a.targets.map(t => {
       const act = (text, fn, cls) => h("button", { class: "ghost sm " + (cls || ""), type: "button", onclick: e => busy(e.currentTarget, fn) }, text);
       return h("tr", {},
-        h("td", {}, h("div", { class: "cell-main" }, t.name), h("div", { class: "cell-sub" }, t.auto ? "deploys on every push" : "deploys by hand")),
+        h("td", {}, h("div", { class: "cell-main" }, t.name), h("div", { class: "cell-sub" }, t.auto ? "deploys on every push" : "deploys by hand", t.env?.length ? ` · ${t.env.length} own variable${t.env.length > 1 ? "s" : ""}` : "")),
         h("td", {}, runBadge(t),
           t.last?.message && t.last.state !== "succeeded" ? h("div", { class: t.last.state === "failed" ? "error-text" : "cell-sub" }, t.last.message) : null,
           t.queued ? h("div", { class: "cell-sub" }, `then ${t.queued === "latest" ? "the latest commit" : short(t.queued)}`) : null,
           t.last ? h("div", { class: "cell-sub" }, `${triggerText[t.last.trigger] || t.last.trigger || ""} · started ${ago(t.last.started)}`) : null,
           t.deployed && t.last?.state !== "succeeded" ? h("div", { class: "cell-sub" }, `running ${short(t.deployed)} since ${ago(t.at)}`) : null),
         h("td", {}, h("div", { class: "actions" },
-          t.missing ? null : act("Deploy", () => deployNow(a, [t.server], load)),
+          t.missing ? null : act("Deploy", () => deployAndWatch(a, t, load)),
           running(t) && t.last.id ? act("Cancel", () => cancel(t), "danger") : null,
           t.last?.id && !t.missing ? act("Log", async () => runLog(t.server, t.name, t.last.id)) : null,
           t.missing ? null : act("History", async () => history(a, t, load)))));
@@ -233,32 +244,151 @@ async function history(a, t, done) {
   try {
     const runs = await api.get(`/api/s/${encodeURIComponent(t.server)}/deploys?app=${encodeURIComponent(a.id)}`);
     if (!runs.length) { box.replaceChildren(empty("No deploys here yet", null)); return; }
-    const stateBadge = r => r.state === "succeeded" ? badge("good", "Succeeded") : r.state === "running" ? badge("warning", "Running")
-      : r.state === "canceled" ? badge("idle", "Canceled") : badge("critical", "Failed");
-    const took = r => r.finished && r.started ? `${Math.max(1, Math.round((Date.parse(r.finished) - Date.parse(r.started)) / 1000))} s` : "";
+    const took = r => r.finished && r.started ? duration(Math.max(1000, Date.parse(r.finished) - Date.parse(r.started))) : "";
     box.className = "table-wrap";
     box.replaceChildren(h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Started"), h("th", {}, "Commit"), h("th", {}, "Result"), h("th", {}, h("span", { hidden: true }, "Actions")))),
       h("tbody", {}, runs.map(r => h("tr", {},
         h("td", {}, new Date(r.started).toLocaleString(), h("div", { class: "cell-sub" }, `${triggerText[r.trigger] || r.trigger}${r.user ? ` · ${r.user}` : ""}`)),
         h("td", { class: "mono" }, short(r.commit) || "–"),
-        h("td", {}, stateBadge(r), r.message && r.state !== "succeeded" ? h("div", { class: "cell-sub" }, r.message) : null, took(r) ? h("div", { class: "cell-sub" }, took(r)) : null),
+        h("td", {}, runStateBadge(r), r.message && r.state !== "succeeded" ? h("div", { class: "cell-sub" }, r.message) : null, took(r) ? h("div", { class: "cell-sub" }, took(r)) : null),
         h("td", {}, h("div", { class: "actions" },
           h("button", { class: "ghost sm", type: "button", onclick: () => runLog(t.server, t.name, r.id) }, "Log"),
-          r.commit && r.state !== "running" ? h("button", { class: "ghost sm", type: "button", onclick: e => busy(e.currentTarget, () => deployNow(a, [t.server], done, r.commit)) }, "Deploy again") : null)))))),
+          r.commit && r.state !== "running" ? h("button", { class: "ghost sm", type: "button", onclick: e => busy(e.currentTarget, () => deployAndWatch(a, t, done, r.commit)) }, "Deploy again") : null)))))),
       h("p", { class: "muted small" }, `Each server keeps the last 10 deploys of an app.`));
   } catch (e) { box.textContent = e.message; }
 }
 
+const runStateBadge = r => r.state === "succeeded" ? badge("good", "Succeeded") : r.state === "running" ? badge("warning", "Running")
+  : r.state === "canceled" ? badge("idle", "Canceled") : badge("critical", "Failed");
+
+function duration(ms) {
+  const s = Math.max(0, Math.round(ms / 1000));
+  return s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${String(s % 60).padStart(2, "0")} s`;
+}
+
+// runLog shows a deploy's log, live while it runs, under a header that follows its state.
 function runLog(server, name, runID) {
+  const base = `/api/s/${encodeURIComponent(server)}/deploys/${encodeURIComponent(runID)}`;
   const pre = h("pre", { class: "out logs", tabindex: "0", "aria-label": "Deploy log" });
+  const status = h("span", { role: "status" }, badge("warning", "Loading…"));
+  const info = h("span", { class: "muted small" });
+  const msg = h("div", { class: "cell-sub", hidden: true });
+  const head = h("div", { class: "log-head" }, status, info, h("span", { class: "spacer" }), copyButton(() => pre.textContent, "Copy log"));
   const ctrl = new AbortController();
-  const d = drawer(`Deploy log · ${name}`, pre);
-  d.onClose(() => ctrl.abort());
-  streamInto(pre, `/api/s/${encodeURIComponent(server)}/deploys/${encodeURIComponent(runID)}/logs?tail=5000&follow=1`, ctrl.signal)
+  const d = drawer(`Deploy log · ${name}`, head, msg, pre);
+  let run = null, timer = 0, ticker = 0;
+
+  const paint = () => {
+    if (!run) return;
+    const end = run.finished ? Date.parse(run.finished) : Date.now();
+    const parts = [run.commit ? `commit ${short(run.commit)}` : "", triggerText[run.trigger] || run.trigger || "", run.user || "",
+      run.started ? (run.finished ? `took ${duration(end - Date.parse(run.started))}` : `running for ${duration(end - Date.parse(run.started))}`) : ""];
+    info.textContent = parts.filter(Boolean).join(" · ");
+  };
+  async function refresh() {
+    try {
+      run = await api.get(base);
+      status.replaceChildren(runStateBadge(run));
+      msg.textContent = run.message && run.state !== "succeeded" && run.state !== "running" ? run.message : "";
+      msg.hidden = !msg.textContent;
+      msg.className = run.state === "failed" ? "error-text" : "cell-sub";
+      paint();
+      if (run.state === "running") timer = setTimeout(refresh, 3000);
+      else clearInterval(ticker);
+    } catch (e) { status.replaceChildren(badge("idle", "Unknown")); msg.textContent = e.message; msg.hidden = false; }
+  }
+  ticker = setInterval(paint, 1000);
+  d.onClose(() => { ctrl.abort(); clearTimeout(timer); clearInterval(ticker); });
+  refresh();
+  streamInto(pre, `${base}/logs?tail=5000&follow=1`, ctrl.signal)
+    .then(() => { clearTimeout(timer); refresh(); }) // the run ended: show how
     .catch(e => { if (e.name !== "AbortError") pre.append(document.createTextNode("\n" + e.message)); });
 }
 
+// watchNewRun opens the log of the deploy that starts on a server after `before` (the
+// target's last run when Deploy was pressed). It gives up after two minutes.
+async function watchNewRun(appID, server, before, name) {
+  for (let i = 0; i < 80; i++) {
+    await new Promise(r => setTimeout(r, 1500));
+    let a;
+    try { a = await api.get(`/api/apps/${encodeURIComponent(appID)}`); } catch { return; }
+    const l = a.targets.find(x => x.server === server)?.last;
+    if (!l || (l.id === before?.id && l.started === before?.started)) continue;
+    if (l.id && l.id !== before?.id) { runLog(server, name, l.id); return; }
+    if (isFinished(l.state)) return; // it could not start: the app shows why
+  }
+}
+
+const isFinished = s => s === "succeeded" || s === "failed" || s === "canceled";
+
 // ---- add or change an app ----------------------------------------------------------
+
+// envEditor edits the app's environment variables. A saved secret comes back without
+// its value; sending it empty keeps the saved one (the server matches it by name).
+function envEditor(initial) {
+  const list = h("div", { class: "stack env-list" });
+  const rows = [];
+
+  function addRow(v = { name: "", value: "", secret: false }) {
+    const saved = v.secret && v.set ? v.name : null; // name under which a value is saved
+    const name = h("input", { type: "text", value: v.name, placeholder: "NAME", spellcheck: "false", autocomplete: "off", "aria-label": "Variable name", class: "mono" });
+    const value = h("input", { type: v.secret ? "password" : "text", value: v.value || "", spellcheck: "false", autocomplete: "off", "aria-label": "Value" });
+    const secret = h("input", { type: "checkbox", checked: !!v.secret });
+    const sync = () => {
+      value.type = secret.checked ? "password" : "text";
+      const keeps = saved && secret.checked && name.value.trim() === saved;
+      value.placeholder = keeps ? "Saved. Type to replace" : "value";
+      // Renamed, or no longer secret: the saved value is not sent back, so ask for it.
+      value.required = !!saved && !keeps;
+    };
+    secret.addEventListener("change", sync);
+    name.addEventListener("input", sync);
+    name.addEventListener("paste", e => {
+      const parsed = parseEnv(e.clipboardData?.getData("text") || "");
+      if (!parsed.length) return; // a plain name: paste as usual
+      e.preventDefault();
+      const [first, ...more] = parsed;
+      name.value = first.name; value.value = first.value; sync();
+      for (const p of more) {
+        const same = rows.find(r => r.name.value.trim() === p.name);
+        if (same) same.value.value = p.value;
+        else addRow({ name: p.name, value: p.value, secret: false });
+      }
+    });
+    const del = h("button", { class: "ghost icon", type: "button", "aria-label": "Remove variable", title: "Remove" }, icon("trash"));
+    const r = { name, value, secret, el: h("div", { class: "env-row" }, name, value, h("label", { class: "check small", title: "Hide the value once saved" }, secret, h("span", {}, "Secret")), del) };
+    del.addEventListener("click", () => { r.el.remove(); rows.splice(rows.indexOf(r), 1); });
+    sync();
+    rows.push(r);
+    list.append(r.el);
+    return r;
+  }
+
+  initial.forEach(addRow);
+  const add = h("button", { class: "sm", type: "button" }, icon("plus"), "Add variable");
+  add.addEventListener("click", () => addRow().name.focus());
+  return {
+    el: h("div", { class: "stack" }, list, h("div", { class: "row" }, add)),
+    value: () => rows.map(r => ({ name: r.name.value.trim(), value: r.value.value, secret: r.secret.checked }))
+      .filter(v => v.name || v.value),
+  };
+}
+
+// parseEnv reads KEY=value lines, as in a .env file.
+function parseEnv(text) {
+  const out = [];
+  for (let line of text.split(/\r?\n/)) {
+    line = line.trim();
+    if (!line || line.startsWith("#")) continue;
+    line = line.replace(/^export\s+/, "");
+    const i = line.indexOf("=");
+    if (i < 1) continue;
+    let v = line.slice(i + 1).trim();
+    if (v.length >= 2 && (v[0] === '"' || v[0] === "'") && v.at(-1) === v[0]) v = v.slice(1, -1);
+    out.push({ name: line.slice(0, i).trim(), value: v });
+  }
+  return out;
+}
 
 function editApp(a, app, done) {
   const isNew = !a;
@@ -277,6 +407,7 @@ function editApp(a, app, done) {
   name.addEventListener("input", () => { if (!dirTouched) dir.value = "/opt/apps/" + slug(name.value); });
   const command = h("textarea", { rows: "3", spellcheck: "false" }, a?.command || DEFAULT_COMMAND);
   const envFile = h("textarea", { rows: "5", spellcheck: "false", placeholder: "DATABASE_URL=…\nSECRET_KEY=…" }, a?.envFile || "");
+  const env = envEditor(a?.env || []);
   const timeout = h("input", { type: "number", min: "1", max: "120", value: String(a?.timeoutMin || 20) });
   const pollOn = h("input", { type: "checkbox", checked: !!a?.poll });
   const pollMin = h("input", { type: "number", min: "1", max: "1440", value: String(a?.pollMinutes || 2) });
@@ -287,12 +418,25 @@ function editApp(a, app, done) {
     const t = a?.targets.find(x => x.server === s.id);
     const on = h("input", { type: "checkbox", checked: isNew ? s.local : !!t });
     const auto = h("input", { type: "checkbox", checked: isNew ? true : !!t?.auto });
-    const sync = () => { auto.disabled = !on.checked; };
+    const label = s.local ? `${s.name} (core)` : s.name;
+    const env = envEditor(t?.env || []);
+    const count = h("span", {});
+    const setCount = () => { const n = env.value().length; count.textContent = n ? ` (${n})` : ""; };
+    env.el.addEventListener("input", setCount);
+    env.el.addEventListener("click", () => setTimeout(setCount));
+    setCount();
+    const envBox = h("details", { class: "target-env", open: t?.env?.length ? true : null },
+      h("summary", { class: "small" }, `Variables only for ${label}`, count),
+      h("div", { class: "stack" },
+        h("p", { class: "muted small" }, "Added to the app's variables on this server. One with the same name as an app variable replaces it here."),
+        env.el));
+    const envRow = h("tr", {}, h("td", { colspan: "2" }, envBox));
+    const sync = () => { auto.disabled = !on.checked; envRow.hidden = !on.checked; };
     on.addEventListener("change", sync);
     sync();
-    return { id: s.id, on, auto, row: h("tr", {},
-      h("td", {}, check(s.local ? `${s.name} (core)` : s.name, on)),
-      h("td", {}, check("Auto-deploy on push", auto))) };
+    return { id: s.id, on, auto, env, rows: [h("tr", {},
+      h("td", {}, check(label, on)),
+      h("td", {}, check("Auto-deploy on push", auto))), envRow] };
   });
 
   const syncAuth = () => {
@@ -316,11 +460,15 @@ function editApp(a, app, done) {
       field("Folder", dir, "the checkout, on the server's host"),
       field("Deploy command", command, "runs in the folder after every checkout"),
       h("p", { class: "muted small" }, "It runs in a container with git, bash and the docker CLI (compose included), talking to the server's Docker. Lines run in order and the deploy stops at the first that fails. Use the docker CLI, not host tools like systemctl. MG_COMMIT, MG_BRANCH and MG_SERVER are set."),
+      h("details", { open: a?.env?.length ? true : null }, h("summary", {}, `Environment variables${a?.env?.length ? ` (${a.env.length})` : " (optional)"}`),
+        h("div", { class: "stack" },
+          h("p", { class: "muted small" }, "Set for the deploy command only: your build steps see them, and docker compose fills in ${NAME} with them, build args included. Every server gets these; give a server its own under Servers below. They are not written to disk. Paste KEY=value lines into a name box to add many at once."),
+          env.el)),
       h("details", { open: a?.envFile ? true : null }, h("summary", {}, ".env file (optional)"),
         h("div", { class: "stack" }, h("p", { class: "muted small" }, "Written as .env in the folder before every deploy. Leave it empty to keep a .env you put there by hand."), envFile)),
       h("div", { class: "form-row" }, field("Time limit (minutes)", timeout))),
     h("fieldset", {}, h("legend", {}, "Servers"),
-      h("div", { class: "table-wrap" }, h("table", {}, h("tbody", {}, picks.map(p => p.row)))),
+      h("div", { class: "table-wrap" }, h("table", {}, h("tbody", {}, picks.map(p => p.rows)))),
       h("p", { class: "muted small" }, "Auto-deploy servers get every push to the branch. The others are only deployed when you press Deploy.")),
     h("fieldset", {}, h("legend", {}, "Find new commits"),
       h("p", { class: "muted small" }, "Pushes arrive by webhook (set up after saving). Polling works without any inbound access."),
@@ -334,9 +482,9 @@ function editApp(a, app, done) {
     e.preventDefault(); err.textContent = "";
     const payload = {
       name: name.value.trim(), repo: repo.value.trim(), branch: branch.value.trim(), auth: authSel.value, token: token.value.trim(),
-      dir: dir.value.trim(), command: command.value, envFile: envFile.value, timeoutMin: Number(timeout.value),
+      dir: dir.value.trim(), command: command.value, envFile: envFile.value, env: env.value(), timeoutMin: Number(timeout.value),
       poll: pollOn.checked, pollMinutes: Number(pollMin.value), clearKnownHosts: clearHosts.checked,
-      targets: picks.filter(p => p.on.checked).map(p => ({ server: p.id, auto: p.auto.checked })),
+      targets: picks.filter(p => p.on.checked).map(p => ({ server: p.id, auto: p.auto.checked, env: p.env.value() })),
     };
     await busy(save, async () => {
       try {
