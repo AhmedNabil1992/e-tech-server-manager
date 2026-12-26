@@ -29,8 +29,9 @@ import (
 
 // Remote is a parsed repository URL.
 type Remote struct {
-	SSH  bool
-	User string // ssh user, usually git
+	SSH   bool
+	HTTPS bool   // an https:// URL: the only kind an access token is sent to
+	User  string // ssh user, usually git
 	Host string
 	Port int
 	Path string // as sent to the server: owner/repo.git (scp form) or /owner/repo.git
@@ -62,7 +63,7 @@ func ParseRemote(s string) (Remote, error) {
 		strings.Contains(u.Path, "..") || len(strings.Trim(u.Path, "/")) == 0 {
 		return Remote{}, bad
 	}
-	r := Remote{Host: strings.ToLower(u.Hostname()), Path: u.Path, URL: s}
+	r := Remote{Host: strings.ToLower(u.Hostname()), Path: u.Path, URL: s, HTTPS: u.Scheme == "https"}
 	if p := u.Port(); p != "" {
 		if r.Port, err = strconv.Atoi(p); err != nil || r.Port < 1 || r.Port > 65535 {
 			return Remote{}, bad
@@ -92,6 +93,31 @@ func ParseRemote(s string) (Remote, error) {
 		return Remote{}, bad
 	}
 	return r, nil
+}
+
+// ErrTokenHTTP refuses an access token for a plain http:// repository, which would
+// send it unencrypted.
+var ErrTokenHTTP = errors.New("an access token is sent only over https: use the https:// URL of the repository")
+
+// CheckAccess reports whether auth can be used with the repository r.
+func CheckAccess(r Remote, auth string) error {
+	switch auth {
+	case "key":
+		if !r.SSH {
+			return errors.New("a deploy key works with the SSH URL of the repository (git@github.com:owner/repo.git)")
+		}
+	case "token":
+		if r.SSH {
+			return errors.New("an access token works with the HTTPS URL of the repository (https://github.com/owner/repo.git)")
+		}
+		if !r.HTTPS {
+			return ErrTokenHTTP
+		}
+	case "none":
+	default:
+		return errors.New(`access must be "key", "token" or "none"`)
+	}
+	return nil
 }
 
 // ValidBranch reports whether b is a branch name the gate accepts.
@@ -229,56 +255,134 @@ func Head(ctx context.Context, repo, branch string, a Access) (commit, learned s
 }
 
 func lsRemoteHTTP(ctx context.Context, r Remote, a Access) (map[string]string, error) {
-	u := strings.TrimSuffix(r.URL, "/") + "/info/refs?service=git-upload-pack"
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	refs, _, err := advertiseHTTP(ctx, r, a)
+	return refs, err
+}
+
+// gitRequest is a request to the repository's smart HTTP service, signed in with the
+// app's token, and the client to send it with.
+func gitRequest(ctx context.Context, r Remote, a Access, method, path string, body io.Reader) (*http.Client, *http.Request, error) {
+	req, err := http.NewRequestWithContext(ctx, method, strings.TrimSuffix(r.URL, "/")+path, body)
+	if err != nil {
+		return nil, nil, err
+	}
 	req.Header.Set("User-Agent", "git/2.45.0 (mg-server-gate)")
 	if a.Auth == "token" && a.Token != "" {
+		if !r.HTTPS {
+			return nil, nil, ErrTokenHTTP
+		}
 		req.Header.Set("Authorization", "Basic "+BasicAuth(r.Host, a.Token))
 	}
-	c := &http.Client{CheckRedirect: func(next *http.Request, via []*http.Request) error {
-		if len(via) >= 5 {
-			return errors.New("too many redirects")
+	return &http.Client{Transport: gitTransport, CheckRedirect: keepTokenOn(req.URL)}, req, nil
+}
+
+// httpStatusErr explains a git server's HTTP answer that is not 200.
+func httpStatusErr(r Remote, a Access, code int) error {
+	switch {
+	case code == http.StatusUnauthorized || code == http.StatusForbidden:
+		if a.Auth == "token" {
+			return fmt.Errorf("%s refused the token (HTTP %d): check it can read this repository and has not expired", r.Host, code)
 		}
-		if next.URL.Host != req.URL.Host { // never send the token to another host
-			next.Header.Del("Authorization")
-		}
-		return nil
-	}}
+		return fmt.Errorf("%s asks for sign-in (HTTP %d): the repository is private, so choose a deploy key or an access token", r.Host, code)
+	case code == http.StatusNotFound:
+		return fmt.Errorf("%s says the repository does not exist (HTTP 404): check the URL; a private repository also answers 404 without access", r.Host)
+	default:
+		return fmt.Errorf("%s answered HTTP %d", r.Host, code)
+	}
+}
+
+// advertiseHTTP reads the refs of an HTTPS repository and the server's capabilities.
+func advertiseHTTP(ctx context.Context, r Remote, a Access) (map[string]string, string, error) {
+	c, req, err := gitRequest(ctx, r, a, http.MethodGet, "/info/refs?service=git-upload-pack", nil)
+	if err != nil {
+		return nil, "", err
+	}
 	resp, err := c.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("cannot reach %s: %v", r.Host, err)
+		return nil, "", fmt.Errorf("cannot reach %s: %v", r.Host, err)
 	}
 	defer resp.Body.Close()
-	switch {
-	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
-		if a.Auth == "token" {
-			return nil, fmt.Errorf("%s refused the token (HTTP %d): check it can read this repository and has not expired", r.Host, resp.StatusCode)
-		}
-		return nil, fmt.Errorf("%s asks for sign-in (HTTP %d): the repository is private, so choose a deploy key or an access token", r.Host, resp.StatusCode)
-	case resp.StatusCode == http.StatusNotFound:
-		return nil, fmt.Errorf("%s says the repository does not exist (HTTP 404): check the URL; a private repository also answers 404 without access", r.Host)
-	case resp.StatusCode != http.StatusOK:
-		return nil, fmt.Errorf("%s answered HTTP %d", r.Host, resp.StatusCode)
+	if resp.StatusCode != http.StatusOK {
+		return nil, "", httpStatusErr(r, a, resp.StatusCode)
 	}
 	if ct := resp.Header.Get("Content-Type"); !strings.Contains(ct, "git-upload-pack-advertisement") {
-		return nil, fmt.Errorf("%s did not answer as a git server (content type %q): check the URL", r.Host, ct)
+		return nil, "", fmt.Errorf("%s did not answer as a git server (content type %q): check the URL", r.Host, ct)
 	}
 	br := bufio.NewReader(io.LimitReader(resp.Body, 32<<20))
 	// "# service=git-upload-pack" and a flush come before the refs.
 	first, err := readPkt(br)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if !strings.HasPrefix(string(first), "# service=") {
-		return parseRefs(br, first)
+		return parseAdvert(br, first)
 	}
 	if _, err := readPkt(br); err != nil { // the flush
-		return nil, err
+		return nil, "", err
 	}
-	return parseRefs(br, nil)
+	return parseAdvert(br, nil)
+}
+
+// gitTransport is what lsRemoteHTTP connects with (nil: Go's default). Tests set it.
+var gitTransport http.RoundTripper
+
+// keepTokenOn is the redirect policy for reading a repository: the token goes only
+// to the host it was given for, and only over https.
+func keepTokenOn(orig *url.URL) func(*http.Request, []*http.Request) error {
+	return func(next *http.Request, via []*http.Request) error {
+		if len(via) >= 5 {
+			return errors.New("too many redirects")
+		}
+		if next.URL.Host != orig.Host || next.URL.Scheme != "https" {
+			next.Header.Del("Authorization")
+		}
+		return nil
+	}
 }
 
 func lsRemoteSSH(ctx context.Context, r Remote, a Access) (map[string]string, string, error) {
+	c, learned, err := dialUploadPack(ctx, r, a)
+	if err != nil {
+		return nil, learned, err
+	}
+	defer c.Close()
+	refs, _, err := parseAdvert(c.out, nil)
+	_, _ = c.stdin.Write([]byte("0000")) // we want no pack: end the conversation
+	_ = c.stdin.Close()
+	if err != nil {
+		return nil, learned, c.explain(err)
+	}
+	return refs, learned, nil
+}
+
+// uploadPack is a git-upload-pack running on the git server over SSH.
+type uploadPack struct {
+	host   string
+	nc     net.Conn
+	client *ssh.Client
+	sess   *ssh.Session
+	stdin  io.WriteCloser
+	out    *bufio.Reader
+	stderr bytes.Buffer
+}
+
+func (c *uploadPack) Close() {
+	c.sess.Close()
+	c.client.Close()
+	c.nc.Close()
+}
+
+// explain prefers what the git server said on stderr to a protocol error.
+func (c *uploadPack) explain(err error) error {
+	if msg := strings.TrimSpace(c.stderr.String()); msg != "" {
+		return fmt.Errorf("%s: %s", c.host, firstLine(msg))
+	}
+	return err
+}
+
+// dialUploadPack signs in with the deploy key and starts git-upload-pack for the
+// repository. It also returns a host key line learned on first contact.
+func dialUploadPack(ctx context.Context, r Remote, a Access) (*uploadPack, string, error) {
 	if a.Auth != "key" || a.Key == "" {
 		return nil, "", errors.New("an SSH repository URL needs a deploy key: choose \"Deploy key\", or use the https:// URL")
 	}
@@ -295,41 +399,32 @@ func lsRemoteSSH(ctx context.Context, r Remote, a Access) (map[string]string, st
 	if err != nil {
 		return nil, "", fmt.Errorf("cannot reach %s: %v", addr, err)
 	}
-	defer nc.Close()
 	if dl, ok := ctx.Deadline(); ok {
 		_ = nc.SetDeadline(dl)
 	}
 	cc, chans, reqs, err := ssh.NewClientConn(nc, addr, cfg)
 	if err != nil {
+		nc.Close()
 		if strings.Contains(err.Error(), "unable to authenticate") {
 			return nil, learned, fmt.Errorf("%s refused the deploy key: add the public key shown here to the repository (Settings, Deploy keys)", r.Host)
 		}
 		return nil, learned, fmt.Errorf("%s: %v", addr, err)
 	}
-	client := ssh.NewClient(cc, chans, reqs)
-	defer client.Close()
-	sess, err := client.NewSession()
-	if err != nil {
+	c := &uploadPack{host: r.Host, nc: nc, client: ssh.NewClient(cc, chans, reqs)}
+	if c.sess, err = c.client.NewSession(); err != nil {
+		c.client.Close()
+		nc.Close()
 		return nil, learned, err
 	}
-	defer sess.Close()
-	stdin, _ := sess.StdinPipe()
-	stdout, _ := sess.StdoutPipe()
-	var stderr bytes.Buffer
-	sess.Stderr = &stderr
-	if err := sess.Start("git-upload-pack " + shellQuote(r.Path)); err != nil {
+	c.stdin, _ = c.sess.StdinPipe()
+	stdout, _ := c.sess.StdoutPipe()
+	c.sess.Stderr = &c.stderr
+	if err := c.sess.Start("git-upload-pack " + shellQuote(r.Path)); err != nil {
+		c.Close()
 		return nil, learned, err
 	}
-	refs, err := parseRefs(bufio.NewReader(io.LimitReader(stdout, 32<<20)), nil)
-	_, _ = stdin.Write([]byte("0000")) // we want no pack: end the conversation
-	_ = stdin.Close()
-	if err != nil {
-		if msg := strings.TrimSpace(stderr.String()); msg != "" {
-			return nil, learned, fmt.Errorf("%s: %s", r.Host, firstLine(msg))
-		}
-		return nil, learned, err
-	}
-	return refs, learned, nil
+	c.out = bufio.NewReaderSize(io.LimitReader(stdout, 64<<20), 64<<10)
+	return c, learned, nil
 }
 
 // readPkt reads one git pkt-line; a flush packet returns nil, nil.
@@ -362,23 +457,33 @@ func readPkt(r *bufio.Reader) ([]byte, error) {
 
 // parseRefs reads a v0 ref advertisement up to its flush (first is an already read line).
 func parseRefs(r *bufio.Reader, first []byte) (map[string]string, error) {
+	refs, _, err := parseAdvert(r, first)
+	return refs, err
+}
+
+// parseAdvert is parseRefs that also returns the capabilities the server listed.
+func parseAdvert(r *bufio.Reader, first []byte) (map[string]string, string, error) {
 	refs := map[string]string{}
+	var caps string
 	line := first
 	for {
 		if line == nil {
 			var err error
 			if line, err = readPkt(r); err != nil {
-				return nil, err
+				return nil, "", err
 			}
 			if line == nil {
-				return refs, nil
+				return refs, caps, nil
 			}
 		}
 		s := strings.TrimRight(string(line), "\n")
 		if strings.HasPrefix(s, "ERR ") {
-			return nil, fmt.Errorf("git server: %s", s[4:])
+			return nil, "", fmt.Errorf("git server: %s", s[4:])
 		}
-		s, _, _ = strings.Cut(s, "\x00") // capabilities after the first ref
+		s, c, hasCaps := strings.Cut(s, "\x00") // capabilities after the first ref
+		if hasCaps && caps == "" {
+			caps = c
+		}
 		if sha, name, ok := strings.Cut(s, " "); ok && isSHA(sha) {
 			refs[name] = sha
 		}

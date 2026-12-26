@@ -53,23 +53,74 @@ func TestBackupRestore(t *testing.T) {
 	h := s.Handler()
 	c := login(t, h)
 
-	rec := do(h, c, http.MethodGet, "/api/backup", "")
-	if rec.Code != 200 || !strings.Contains(rec.Header().Get("Content-Disposition"), "attachment") {
+	const pass = "correct horse battery"
+	// A session alone is not enough: the password is asked again, and the file is
+	// always encrypted.
+	if rec := do(h, c, http.MethodGet, "/api/backup", ""); rec.Code == http.StatusOK || strings.Contains(rec.Body.String(), "core") {
+		t.Fatalf("plain GET of a backup: %d", rec.Code)
+	}
+	if rec := do(h, c, http.MethodPost, "/api/backup", `{"password":"wrong-password-1","passphrase":"`+pass+`"}`); rec.Code != http.StatusForbidden {
+		t.Fatalf("wrong password: %d", rec.Code)
+	}
+	if rec := do(h, c, http.MethodPost, "/api/backup", `{"password":"test-password-123","passphrase":"short"}`); rec.Code != http.StatusBadRequest {
+		t.Fatalf("short passphrase: %d", rec.Code)
+	}
+	rec := do(h, c, http.MethodPost, "/api/backup", `{"password":"test-password-123","passphrase":"`+pass+`"}`)
+	if rec.Code != 200 {
 		t.Fatalf("backup: %d %s", rec.Code, rec.Body)
 	}
-	file := rec.Body.String()
+	var dl struct {
+		Name    string          `json:"name"`
+		File    json.RawMessage `json:"file"`
+		Missing []string        `json:"missing"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &dl); err != nil {
+		t.Fatal(err)
+	}
+	enc := string(dl.File)
+	for _, secret := range []string{"PRIVATE KEY", "hooks.example", "a.example.com", "web-2", `"secret"`} {
+		if strings.Contains(enc, secret) {
+			t.Fatalf("the encrypted file shows %q", secret)
+		}
+	}
+	if !strings.HasPrefix(dl.Name, "mg-server-gate-backup-") || len(dl.Missing) != 1 || !strings.HasPrefix(dl.Missing[0], "web-2") {
+		t.Fatalf("download: %s %q", dl.Name, dl.Missing) // the agent is not linked
+	}
+	if !strings.Contains(enc, `"summary":{"servers":1,"apps":1,"domains":1}`) {
+		t.Fatalf("summary: %s", enc)
+	}
+	plain, err := openBackup(dl.File, pass)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := string(plain)
 	var bf backupFile
-	if err := json.Unmarshal([]byte(file), &bf); err != nil {
+	if err := json.Unmarshal(plain, &bf); err != nil {
 		t.Fatal(err)
 	}
 	if bf.Kind != backupKind || len(bf.Core.Servers) != 1 || bf.Core.CoreTLS == nil || len(bf.Servers["local"].Domains) != 1 {
 		t.Fatalf("backup content: %+v", bf)
 	}
-	if _, ok := bf.Missing["abc123"]; !ok { // the agent is not linked
-		t.Fatalf("unlinked agent should be listed as missing: %+v", bf.Missing)
-	}
 	if strings.Contains(file, "passHash") {
 		t.Fatal("backup must not carry password hashes")
+	}
+
+	// The wrong passphrase, or a changed summary, opens nothing.
+	withPass := func(env, p string) string { return strings.TrimSuffix(env, "}") + `,"passphrase":"` + p + `"}` }
+	if rec := do(h, c, http.MethodPost, "/api/restore", withPass(enc, "not the passphrase")); rec.Code != 400 ||
+		!strings.Contains(rec.Body.String(), "passphrase is wrong") {
+		t.Fatalf("wrong passphrase: %d %s", rec.Code, rec.Body)
+	}
+	if rec := do(h, c, http.MethodPost, "/api/restore", enc); rec.Code != 400 || !strings.Contains(rec.Body.String(), "enter its passphrase") {
+		t.Fatalf("no passphrase: %d %s", rec.Code, rec.Body)
+	}
+	forged := strings.Replace(enc, `"apps":1`, `"apps":0`, 1)
+	if _, err := openBackup([]byte(forged), pass); err != errBadPassphrase {
+		t.Fatalf("a changed summary opened: %v", err)
+	}
+	costly := strings.Replace(enc, `"memoryKiB":19456`, `"memoryKiB":4194304`, 1)
+	if _, err := openBackup([]byte(costly), pass); err == nil || !strings.Contains(err.Error(), "does not read") {
+		t.Fatalf("a file asking for 4 GiB of memory: %v", err)
 	}
 
 	// Lose everything, then restore.
@@ -79,7 +130,7 @@ func TestBackupRestore(t *testing.T) {
 		s.CoreTLS = nil
 		return nil
 	})
-	rec = do(h, c, http.MethodPost, "/api/restore", file)
+	rec = do(h, c, http.MethodPost, "/api/restore", withPass(enc, pass))
 	if rec.Code != 200 {
 		t.Fatalf("restore: %d %s", rec.Code, rec.Body)
 	}
@@ -100,11 +151,16 @@ func TestBackupRestore(t *testing.T) {
 		t.Fatalf("local domains not pushed: %s", pushed)
 	}
 
+	// A backup from before encryption (plain JSON) still restores.
+	if rec := do(h, c, http.MethodPost, "/api/restore", file); rec.Code != 200 {
+		t.Fatalf("plain backup: %d %s", rec.Code, rec.Body)
+	}
+
 	// Refusals change nothing.
 	if rec := do(h, c, http.MethodPost, "/api/restore", `{"kind":"other"}`); rec.Code != 400 {
 		t.Fatalf("wrong kind: %d", rec.Code)
 	}
-	locked := strings.Replace(file, `"allowedIPs": []`, `"allowedIPs": ["198.51.100.1"]`, 1)
+	locked := strings.Replace(file, `"allowedIPs":[]`, `"allowedIPs":["198.51.100.1"]`, 1)
 	if rec := do(h, c, http.MethodPost, "/api/restore", locked); rec.Code != 400 || !strings.Contains(rec.Body.String(), "lock you out") {
 		t.Fatalf("lockout: %d %s", rec.Code, rec.Body)
 	}

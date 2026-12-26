@@ -17,6 +17,7 @@ import (
 	"servergate/internal/alerts"
 	"servergate/internal/auth"
 	"servergate/internal/certs"
+	"servergate/internal/cloudflare"
 	"servergate/internal/config"
 	"servergate/internal/docker"
 	"servergate/internal/fleet"
@@ -87,6 +88,11 @@ func run() error {
 	go col.Run(ctx)
 	go cm.RenewLoop(ctx)
 	go node.InitNginx(ctx, ng, apply)
+	go trackProxies(ctx, ng, srv)
+	if cfg.Cloudflare {
+		srv.SetCloudflare(cloudflare.Builtin())
+		go trackCloudflare(ctx, srv)
+	}
 	go fl.Run(ctx, 15*time.Second)
 
 	hs := &http.Server{Addr: cfg.Listen, Handler: srv.Handler(), ReadHeaderTimeout: 10 * time.Second,
@@ -103,6 +109,27 @@ func run() error {
 	}
 	time.Sleep(200 * time.Millisecond) // let the collector save its history
 	return nil
+}
+
+// trackProxies keeps the gate trusting X-Forwarded-For from its nginx, whose addresses
+// change when it is recreated or joins another network. While nginx is down the last
+// addresses stay, so a restart never makes every visitor look like nginx.
+func trackProxies(ctx context.Context, ng *nginx.Manager, srv *server.Server) {
+	var last string
+	for {
+		if addrs, err := ng.ProxyAddrs(ctx); err == nil {
+			if s := fmt.Sprint(addrs); s != last {
+				log.Printf("nginx: trusting X-Forwarded-For from %s", s)
+				last = s
+			}
+			srv.SetProxies(addrs)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(15 * time.Second):
+		}
+	}
 }
 
 func subcommand(cmd string, args []string) int {
@@ -153,4 +180,28 @@ func syncAdmin(st *store.Store, name, pass string) error {
 		log.Printf("auth: admin %q set from .env", name)
 	}
 	return err
+}
+
+// trackCloudflare refreshes Cloudflare's edge ranges once a day, and an hour after a
+// failed try; until a fetch succeeds the gate trusts the list built into it.
+func trackCloudflare(ctx context.Context, srv *server.Server) {
+	last := fmt.Sprint(cloudflare.Builtin())
+	for {
+		wait := 24 * time.Hour
+		if list, err := cloudflare.Fetch(ctx, nil); err != nil {
+			log.Printf("cloudflare: keeping the current ranges: %v", err)
+			wait = time.Hour
+		} else {
+			if s := fmt.Sprint(list); s != last {
+				log.Printf("cloudflare: trusting X-Forwarded-For from %d ranges: %s", len(list), s)
+				last = s
+			}
+			srv.SetCloudflare(list)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(wait):
+		}
+	}
 }

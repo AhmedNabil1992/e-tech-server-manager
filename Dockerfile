@@ -2,10 +2,13 @@
 # Builds on the runner's own platform and cross-compiles, so multi-arch builds
 # (linux/amd64, linux/arm64) need no emulation.
 #
+# Base images are pinned by digest, so a moved tag cannot change what is built;
+# Dependabot (.github/dependabot.yml) proposes the updates.
+#
 #   core (default):  docker build -t mg-server-gate .
 #   agent:           docker build --target agent -t mg-server-gate-agent .
 #   deploy runner:   docker build --target runner -t mg-server-gate-runner .
-FROM --platform=$BUILDPLATFORM golang:1.26-alpine AS build
+FROM --platform=$BUILDPLATFORM golang:1.26-alpine@sha256:4d2cf55d41880773be5cf6ad35fbdd53d3555d44e476a7892594482eac973bbe AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
@@ -24,7 +27,7 @@ RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath \
 # distroless/static: CA certificates and tzdata, no shell or package manager.
 # Runs as root because the Docker socket and the host's /proc need it; compose
 # drops every capability and mounts the filesystem read-only.
-FROM gcr.io/distroless/static-debian12 AS agent
+FROM gcr.io/distroless/static-debian12@sha256:d75cdd72874d4790092fcb1b058493ecf6bb5bf2b2b897045b00ff01d91843f2 AS agent
 ARG VERSION=dev
 LABEL org.opencontainers.image.version=$VERSION
 COPY --from=build /out/mg-agent /mg-agent
@@ -36,13 +39,13 @@ ENTRYPOINT ["/mg-agent"]
 # What app deploys run in: one short-lived container per deploy, started by the core
 # or an agent with the host's Docker socket and the app's folder. docker:cli brings
 # the docker CLI with the compose and buildx plugins.
-FROM docker:cli AS runner
+FROM docker:cli@sha256:cc8dfc3346c62e18fef4a763004e6a4a09edbe23c2796b5a531bc416fea27439 AS runner
 ARG VERSION=dev
 LABEL org.opencontainers.image.version=$VERSION
 RUN apk add --no-cache git openssh-client bash curl ca-certificates
 
 # The core is the last stage, so a plain `docker build` makes it.
-FROM gcr.io/distroless/static-debian12 AS core
+FROM gcr.io/distroless/static-debian12@sha256:d75cdd72874d4790092fcb1b058493ecf6bb5bf2b2b897045b00ff01d91843f2 AS core
 ARG VERSION=dev
 LABEL org.opencontainers.image.version=$VERSION
 COPY --from=build /out/mg-gate /mg-gate

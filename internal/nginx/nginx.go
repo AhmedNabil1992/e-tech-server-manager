@@ -10,8 +10,10 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -138,6 +140,49 @@ func (m *Manager) reach(ctx context.Context, ng, target *docker.ContainerJSON) (
 		return target.NetworkSettings.Networks[netName].IPAddress, nil
 	}
 	return target.Name, nil
+}
+
+// ProxyAddrs returns the addresses nginx's requests reach the gate from, which the
+// gate trusts to set X-Forwarded-For.
+func (m *Manager) ProxyAddrs(ctx context.Context) ([]netip.Addr, error) {
+	ng, err := m.nginx(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var self *docker.ContainerJSON
+	if ng.HostConfig.NetworkMode == "host" {
+		host, _ := os.Hostname()
+		if self, err = m.dc.Inspect(ctx, host); err != nil {
+			return nil, fmt.Errorf("find the gate's own container: %w", err)
+		}
+	}
+	return proxyAddrs(ng, self), nil
+}
+
+// proxyAddrs is nginx's address on each of its Docker networks. An nginx with host
+// networking reaches the gate from the gateway of the gate's network (self) instead;
+// trusting that also trusts local users of the gate's published port, which only a
+// host-networked nginx makes necessary.
+func proxyAddrs(ng, self *docker.ContainerJSON) []netip.Addr {
+	var out []netip.Addr
+	add := func(s string) {
+		if a, err := netip.ParseAddr(s); err == nil && a.Zone() == "" && !slices.Contains(out, a.Unmap()) {
+			out = append(out, a.Unmap())
+		}
+	}
+	if ng.HostConfig.NetworkMode == "host" {
+		if self != nil {
+			for _, ep := range self.NetworkSettings.Networks {
+				add(ep.Gateway)
+			}
+		}
+		return out
+	}
+	for _, ep := range ng.NetworkSettings.Networks {
+		add(ep.IPAddress)
+		add(ep.IPv6)
+	}
+	return out
 }
 
 func gateway(ng *docker.ContainerJSON) string {

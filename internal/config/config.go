@@ -26,6 +26,7 @@ type Config struct {
 	RunnerImage    string // image app deploys run in (git, ssh, docker CLI); default in package deploy
 	AllowedIPs     []netip.Prefix
 	TrustedProxies []netip.Prefix
+	Cloudflare     bool // GATE_CLOUDFLARE, default on: trust Cloudflare's edge ranges
 	SampleInterval time.Duration
 	AdminUser      string   // GATE_ADMIN_USER, default admin
 	AdminPassword  string   // GATE_ADMIN_PASSWORD, required (core)
@@ -57,11 +58,15 @@ func LoadCommon() (*Config, error) {
 		RunnerImage:    strings.TrimSpace(os.Getenv("GATE_RUNNER_IMAGE")),
 	}
 	var err error
-	// nginx reaches the gate over a Docker network, so private ranges are trusted to
-	// set X-Forwarded-For by default. Never publish the gate's port to the internet.
-	if c.TrustedProxies, err = ParsePrefixes(env("GATE_TRUSTED_PROXIES",
-		"10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,127.0.0.0/8,::1/128,fc00::/7")); err != nil {
+	// The gate trusts X-Forwarded-For from its own nginx container, whose addresses it
+	// reads from Docker. These are extra proxies in front of it, if any; whole private
+	// ranges would let anyone on the LAN, any container or any local user choose the
+	// IP the gate sees, past the sign-in limit and the allowlist.
+	if c.TrustedProxies, err = ParsePrefixes(os.Getenv("GATE_TRUSTED_PROXIES")); err != nil {
 		return nil, fmt.Errorf("GATE_TRUSTED_PROXIES: %w", err)
+	}
+	if c.Cloudflare, err = onOff("GATE_CLOUDFLARE", true); err != nil {
+		return nil, err
 	}
 	if c.SampleInterval, err = time.ParseDuration(env("GATE_SAMPLE_INTERVAL", "15s")); err != nil {
 		return nil, fmt.Errorf("GATE_SAMPLE_INTERVAL: %w", err)
@@ -139,7 +144,7 @@ func ParsePrefix(s string) (netip.Prefix, error) {
 		return p.Masked(), nil
 	}
 	a, err := netip.ParseAddr(s)
-	if err != nil {
+	if err != nil || a.Zone() != "" {
 		return netip.Prefix{}, fmt.Errorf("invalid IP %q", s)
 	}
 	a = a.Unmap()
@@ -151,4 +156,17 @@ func env(k, def string) string {
 		return v
 	}
 	return def
+}
+
+// onOff reads a switch: on, off, true, false, yes, no, 1 or 0; def when unset.
+func onOff(k string, def bool) (bool, error) {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(k))) {
+	case "":
+		return def, nil
+	case "on", "true", "yes", "1":
+		return true, nil
+	case "off", "false", "no", "0":
+		return false, nil
+	}
+	return false, fmt.Errorf("%s must be on or off", k)
 }

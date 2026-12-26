@@ -151,7 +151,11 @@ func (s *Spec) Check() error {
 	if !idRe.MatchString(s.App) {
 		return errors.New("invalid app id")
 	}
-	if _, err := ParseRemote(s.Repo); err != nil {
+	rem, err := ParseRemote(s.Repo)
+	if err != nil {
+		return err
+	}
+	if err := CheckAccess(rem, s.Auth); err != nil {
 		return err
 	}
 	if !ValidBranch(s.Branch) {

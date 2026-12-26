@@ -670,29 +670,49 @@ export function alerts(root, app) {
 
 // Backup and restore: one JSON file with the servers, apps, domains of every server,
 // alerts and allowlist.
+const MIN_PASSPHRASE = 12;
+
 function backupForm() {
-  const dlBtn = h("button", { class: "primary", type: "button" }, icon("download"), "Download backup");
+  // Download: the admin's password again, and a passphrase the file is encrypted with.
+  const pw = h("input", { type: "password", autocomplete: "current-password", required: true });
+  const pass = h("input", { type: "password", autocomplete: "new-password", minlength: String(MIN_PASSPHRASE), required: true });
+  const pass2 = h("input", { type: "password", autocomplete: "new-password", required: true });
+  const dlErr = h("div", { class: "error-text", role: "alert" });
+  const dlBtn = h("button", { class: "primary", type: "submit" }, icon("download"), "Download encrypted backup");
   const dlNote = h("div", { class: "small", role: "status" });
-  dlBtn.onclick = () => busy(dlBtn, async () => {
-    dlNote.replaceChildren();
-    try {
-      const res = await api.stream("/api/backup");
-      const blob = await res.blob();
-      const name = (res.headers.get("Content-Disposition") || "").match(/filename="([^"]+)"/)?.[1] || "mg-server-gate-backup.json";
-      const url = URL.createObjectURL(blob);
-      const a = h("a", { href: url, download: name });
-      document.body.append(a); a.click(); a.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 10000);
-      const missing = Object.values(JSON.parse(await blob.text()).missing || {});
-      if (missing.length) {
-        dlNote.replaceChildren(h("div", { class: "callout warning" },
-          h("p", {}, "Saved, but the domains of these servers are not in it because they could not be reached:"),
-          missing.map(m => h("p", { class: "small" }, m))));
-      } else toast("Backup downloaded");
-    } catch (ex) { fail(ex); }
+  const dlForm = h("form", { class: "form" },
+    field("Your password", pw, "The admin password, asked again because the file holds every secret"),
+    field("Passphrase for the file", pass, `At least ${MIN_PASSPHRASE} characters. Without it the backup cannot be restored: keep it apart from the file.`),
+    field("Passphrase again", pass2),
+    dlErr, h("div", { class: "row" }, dlBtn), dlNote);
+  dlForm.addEventListener("submit", e => {
+    e.preventDefault();
+    dlErr.textContent = ""; dlNote.replaceChildren();
+    if ([...pass.value].length < MIN_PASSPHRASE) { dlErr.textContent = `Choose a passphrase of at least ${MIN_PASSPHRASE} characters.`; pass.focus(); return; }
+    if (pass.value !== pass2.value) { dlErr.textContent = "The two passphrases differ."; pass2.focus(); return; }
+    busy(dlBtn, async () => {
+      try {
+        const r = await api.post("/api/backup", { password: pw.value, passphrase: pass.value });
+        const blob = new Blob([JSON.stringify(r.file, null, 2)], { type: "application/json" });
+        const url = URL.createObjectURL(blob);
+        const a = h("a", { href: url, download: r.name || "mg-server-gate-backup.json" });
+        document.body.append(a); a.click(); a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 10000);
+        pw.value = pass.value = pass2.value = "";
+        if (r.missing?.length) {
+          dlNote.replaceChildren(h("div", { class: "callout warning" },
+            h("p", {}, "Saved, but the domains of these servers are not in it because they could not be reached:"),
+            r.missing.map(m => h("p", { class: "small" }, m))));
+        } else toast("Backup downloaded");
+      } catch (ex) {
+        dlErr.textContent = ex.message;
+        if (ex.status === 403) pw.focus();
+      }
+    });
   });
 
   const file = h("input", { type: "file", accept: ".json,application/json" });
+  const filePass = h("input", { type: "password", autocomplete: "off" });
   const upBtn = h("button", { class: "danger solid", type: "button" }, "Restore from file");
   const err = h("div", { class: "error-text", role: "alert" });
   const out = h("div", { role: "status" });
@@ -702,19 +722,28 @@ function backupForm() {
     if (!f) { err.textContent = "Choose a backup file first."; return; }
     let data;
     try { data = JSON.parse(await f.text()); } catch { err.textContent = "This file is not valid JSON."; return; }
-    if (data?.kind !== "mg-server-gate-backup") { err.textContent = "This file is not an MG Server Gate backup."; return; }
-    const core = data.core || {};
-    const domains = Object.values(data.servers || {}).reduce((n, s) => n + (s.domains?.length || 0), 0);
+    let counts, body = data;
+    if (data?.kind === "mg-server-gate-backup-encrypted") {
+      if (!filePass.value) { err.textContent = "This backup is encrypted: enter its passphrase."; filePass.focus(); return; }
+      const s = data.summary || {};
+      counts = [s.servers || 0, s.apps || 0, s.domains || 0];
+      body = { ...data, passphrase: filePass.value };
+    } else if (data?.kind === "mg-server-gate-backup") { // made before backups were encrypted
+      const core = data.core || {};
+      counts = [(core.servers || []).length, (core.apps || []).length,
+        Object.values(data.servers || {}).reduce((n, s) => n + (s.domains?.length || 0), 0)];
+    } else { err.textContent = "This file is not an MG Server Gate backup."; return; }
     const made = data.created ? new Date(data.created).toLocaleString() : "an unknown date";
     const ok = await confirmDialog({
       title: "Restore this backup?",
-      body: `Made ${made}: ${(core.servers || []).length} servers, ${(core.apps || []).length} apps, ${domains} domains. ` +
+      body: `Made ${made}: ${counts[0]} servers, ${counts[1]} apps, ${counts[2]} domains. ` +
         "It replaces the servers, apps, domains, alerts and allowlist that are set up now. Anything added since the backup is removed.",
       confirm: "Restore", danger: true,
     });
     if (!ok) return;
     try {
-      const r = await api.post("/api/restore", data);
+      const r = await api.post("/api/restore", body);
+      filePass.value = "";
       const bad = r.servers.filter(s => !s.ok);
       out.replaceChildren(h("div", { class: "callout" + (bad.length ? " warning" : "") },
         h("p", {}, h("strong", {}, bad.length ? "Restored, with problems on some servers" : "Restored"), ` · ${r.apps} apps`),
@@ -731,10 +760,11 @@ function backupForm() {
   return h("div", { class: "form" },
     h("h2", {}, "Backup and restore"),
     h("p", { class: "muted" }, "One file with everything the gate is set up with: servers and their tokens, apps and their deploy keys, the domains of every server, alerts and the allowlist. Certificates are issued again after a restore, and the sign-in stays the one in .env."),
-    h("div", { class: "callout warning" }, h("p", { class: "small" }, "The file holds secrets (deploy keys, git tokens, SMTP password, the core's certificate). Keep it somewhere safe.")),
-    h("div", { class: "row" }, dlBtn), dlNote,
+    h("p", { class: "small muted" }, "The file holds secrets (deploy keys, git tokens, SMTP password, the core's certificate), so it is encrypted with a passphrase you choose."),
+    dlForm,
     h("h3", {}, "Restore"),
     field("Backup file", file, ".json made by Download backup"),
+    field("Passphrase", filePass, "The passphrase the backup was encrypted with (older, unencrypted backups need none)"),
     err, out, h("div", { class: "form-actions" }, upBtn));
 }
 

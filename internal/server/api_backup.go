@@ -9,9 +9,11 @@ import (
 	"log"
 	"net/http"
 	"net/netip"
+	"sort"
 	"sync"
 	"time"
 
+	"servergate/internal/auth"
 	"servergate/internal/config"
 	"servergate/internal/deploy"
 	"servergate/internal/fleet"
@@ -52,7 +54,50 @@ type backupCore struct {
 	Apps       []store.App         `json:"apps"`
 }
 
-func (s *Server) getBackup(w http.ResponseWriter, r *http.Request, u store.User) {
+// postBackup makes an encrypted backup. It asks for the admin's password again: a
+// session alone (one left open, or stolen) does not hand out every secret at once.
+func (s *Server) postBackup(w http.ResponseWriter, r *http.Request, u store.User) {
+	var in struct {
+		Password   string `json:"password"`
+		Passphrase string `json:"passphrase"`
+	}
+	if err := readJSON(r, &in); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if len([]rune(in.Passphrase)) < minPassphrase {
+		writeErr(w, http.StatusBadRequest, fmt.Sprintf("choose a passphrase of at least %d characters to encrypt the file", minPassphrase))
+		return
+	}
+	ip := s.clientIP(r).String()
+	if !s.limiter.Take(ip) {
+		writeErr(w, http.StatusTooManyRequests, "too many wrong passwords, try again in 15 minutes")
+		return
+	}
+	if !auth.CheckPassword(u.PassHash, in.Password) {
+		log.Printf("backup: wrong password from %s (%s)", u.Name, ip)
+		writeErr(w, http.StatusForbidden, "the password is wrong")
+		return
+	}
+	s.limiter.Reset(ip)
+	out := s.buildBackup(r)
+	env, err := sealBackup(&out, in.Passphrase)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	missing := make([]string, 0, len(out.Missing))
+	for _, m := range out.Missing {
+		missing = append(missing, m)
+	}
+	sort.Strings(missing)
+	log.Printf("backup: downloaded by %s (%d servers, %d unreachable)", u.Name, len(out.Servers), len(out.Missing))
+	name := "mg-server-gate-backup-" + out.Created.Format("20060102-150405") + ".json"
+	writeJSON(w, http.StatusOK, map[string]any{"name": name, "file": env, "missing": missing})
+}
+
+// buildBackup gathers the core's settings and every server's domains.
+func (s *Server) buildBackup(r *http.Request) backupFile {
 	snap := s.st.Snapshot()
 	out := backupFile{Kind: backupKind, Format: backupFormat, Created: time.Now().UTC(), Version: s.Version,
 		Core:    backupCore{Alerts: snap.Alerts, AllowedIPs: snap.AllowedIPs, Servers: snap.Servers, CoreTLS: snap.CoreTLS, Apps: snap.Apps},
@@ -104,18 +149,7 @@ func (s *Server) getBackup(w http.ResponseWriter, r *http.Request, u store.User)
 		out.Servers[fleet.LocalID] = node.NodeBackup{Domains: ds}
 		delete(out.Missing, fleet.LocalID)
 	}
-
-	b, err := json.MarshalIndent(out, "", "  ")
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	log.Printf("backup: downloaded by %s (%d servers, %d unreachable)", u.Name, len(out.Servers), len(out.Missing))
-	name := "mg-server-gate-backup-" + time.Now().UTC().Format("20060102-150405") + ".json"
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Content-Disposition", `attachment; filename="`+name+`"`)
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(b)
+	return out
 }
 
 type restoreResult struct {
@@ -199,9 +233,29 @@ func (s *Server) checkBackup(in *backupFile, client netip.Addr) error {
 // postRestore puts a backup back: first the core's own domains (nginx checks them,
 // and a refusal changes nothing), then the core's settings, then each agent's domains.
 func (s *Server) postRestore(w http.ResponseWriter, r *http.Request, u store.User) {
+	raw, err := io.ReadAll(io.LimitReader(r.Body, maxBackup+1))
+	if err != nil || len(raw) > maxBackup {
+		writeErr(w, http.StatusBadRequest, "the file is larger than 32 MB")
+		return
+	}
+	// The panel sends an encrypted backup with its passphrase added; a backup made
+	// before backups were encrypted is plain JSON and still restores.
+	var peek struct {
+		Kind       string `json:"kind"`
+		Passphrase string `json:"passphrase"`
+	}
+	if json.Unmarshal(raw, &peek) != nil {
+		writeErr(w, http.StatusBadRequest, "the file is not valid JSON")
+		return
+	}
+	if peek.Kind == encryptedKind {
+		if raw, err = openBackup(raw, peek.Passphrase); err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
 	var in backupFile
-	dec := json.NewDecoder(io.LimitReader(r.Body, maxBackup))
-	if err := dec.Decode(&in); err != nil {
+	if err := json.Unmarshal(raw, &in); err != nil {
 		writeErr(w, http.StatusBadRequest, "the file is not valid JSON")
 		return
 	}

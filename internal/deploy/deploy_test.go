@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -33,7 +34,7 @@ func TestParseRemote(t *testing.T) {
 	good := map[string]Remote{
 		"git@github.com:owner/repo.git":         {SSH: true, User: "git", Host: "github.com", Port: 22, Path: "owner/repo.git"},
 		"ssh://git@gitea.lan:2222/team/app.git": {SSH: true, User: "git", Host: "gitea.lan", Port: 2222, Path: "/team/app.git"},
-		"https://github.com/owner/repo.git":     {Host: "github.com", Port: 443, Path: "/owner/repo.git"},
+		"https://github.com/owner/repo.git":     {HTTPS: true, Host: "github.com", Port: 443, Path: "/owner/repo.git"},
 		"http://10.0.0.5:3000/me/site":          {Host: "10.0.0.5", Port: 3000, Path: "/me/site"},
 	}
 	for in, want := range good {
@@ -150,7 +151,7 @@ func TestParseRefs(t *testing.T) {
 
 func TestHeadHTTP(t *testing.T) {
 	var gotAuth string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/o/r.git/info/refs" || r.URL.Query().Get("service") != "git-upload-pack" {
 			http.NotFound(w, r)
 			return
@@ -164,6 +165,8 @@ func TestHeadHTTP(t *testing.T) {
 		io.WriteString(w, pkt("# service=git-upload-pack\n")+"0000"+advert())
 	}))
 	defer srv.Close()
+	gitTransport = srv.Client().Transport
+	defer func() { gitTransport = nil }()
 	head, _, err := Head(context.Background(), srv.URL+"/o/r.git", "dev", Access{Auth: "token", Token: "tok"})
 	if err != nil {
 		t.Fatal(err)
@@ -178,6 +181,67 @@ func TestHeadHTTP(t *testing.T) {
 	if _, _, err := Head(context.Background(), srv.URL+"/o/r.git", "nope", Access{Auth: "token", Token: "t"}); err == nil ||
 		!strings.Contains(err.Error(), "no branch") {
 		t.Fatalf("missing branch: %v", err)
+	}
+
+	// A token is never sent over plain http, not even to ask.
+	gotAuth = ""
+	plain := strings.Replace(srv.URL, "https://", "http://", 1)
+	if _, _, err := Head(context.Background(), plain+"/o/r.git", "dev", Access{Auth: "token", Token: "tok"}); !errors.Is(err, ErrTokenHTTP) {
+		t.Fatalf("token over http: %v", err)
+	}
+	if gotAuth != "" {
+		t.Fatal("the token was sent over http")
+	}
+}
+
+func TestTokenRedirect(t *testing.T) {
+	orig, _ := url.Parse("https://git.example.com/o/r.git/info/refs")
+	policy := keepTokenOn(orig)
+	for _, c := range []struct {
+		to   string
+		keep bool
+	}{
+		{"https://git.example.com/o/r2.git/info/refs", true},
+		{"http://git.example.com/o/r.git/info/refs", false}, // a downgrade on the same host
+		{"https://evil.example.net/o/r.git/info/refs", false},
+		{"https://git.example.com:8443/o/r.git/info/refs", false},
+	} {
+		next, _ := http.NewRequest(http.MethodGet, c.to, nil)
+		next.Header.Set("Authorization", "Basic dG9r")
+		if err := policy(next, []*http.Request{{}}); err != nil {
+			t.Fatal(err)
+		}
+		if got := next.Header.Get("Authorization") != ""; got != c.keep {
+			t.Errorf("%s: token kept %v, want %v", c.to, got, c.keep)
+		}
+	}
+}
+
+func TestCheckAccess(t *testing.T) {
+	for _, c := range []struct {
+		repo, auth string
+		ok         bool
+	}{
+		{"git@github.com:o/r.git", "key", true},
+		{"https://github.com/o/r.git", "key", false},
+		{"https://github.com/o/r.git", "token", true},
+		{"http://10.0.0.5:3000/me/site", "token", false},
+		{"git@github.com:o/r.git", "token", false},
+		{"http://10.0.0.5:3000/me/site", "none", true},
+		{"https://github.com/o/r.git", "magic", false},
+	} {
+		r, err := ParseRemote(c.repo)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := CheckAccess(r, c.auth); (err == nil) != c.ok {
+			t.Errorf("%s with %s: %v", c.repo, c.auth, err)
+		}
+	}
+	s := Spec{App: "app1abcd", Repo: "http://10.0.0.5:3000/me/site", Branch: "main", Auth: "token", Token: "t",
+		Dir: "/opt/apps/site", Command: "true", TimeoutMin: 5}
+	if err := s.Check(); !errors.Is(err, ErrTokenHTTP) {
+		t.Fatalf("a server took a token for an http repository: %v", err)
 	}
 }
 
@@ -491,13 +555,29 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 	t.Fatalf("timed out waiting for %s", what)
 }
 
+// fakeGit is a git server whose master branch is at the commit set() last named.
+func fakeGit(t *testing.T, tip string) (repo string, set func(string)) {
+	var mu sync.Mutex
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		cur := tip
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/x-git-upload-pack-advertisement")
+		io.WriteString(w, pkt("# service=git-upload-pack\n")+"0000"+pkt(cur+" refs/heads/master\x00caps\n")+"0000")
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL + "/o/r.git", func(c string) { mu.Lock(); tip = c; mu.Unlock() }
+}
+
 func TestManagerWebhookDeploy(t *testing.T) {
 	watchEvery = 20 * time.Millisecond
+	tipWait = 5 * time.Millisecond
+	repo, setTip := fakeGit(t, shaA)
 	st, err := store.Open(filepath.Join(t.TempDir(), "state.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	app := store.App{ID: "app1abcd", Name: "site", Repo: "https://github.com/o/r.git", Branch: "master", Auth: "none",
+	app := store.App{ID: "app1abcd", Name: "site", Repo: repo, Branch: "master", Auth: "none",
 		Dir: "/opt/apps/site", Command: DefaultCommand, TimeoutMin: 5, WebhookSecret: "s3cret",
 		Targets: []store.AppTarget{{Server: "local", Auto: true}, {Server: "web2", Auto: false}}}
 	_ = st.Update(func(s *store.State) error { s.Apps = []store.App{app}; return nil })
@@ -522,15 +602,20 @@ func TestManagerWebhookDeploy(t *testing.T) {
 	if s := fs.specs()[0]; s.Commit != shaA || s.Trigger != "webhook" || s.User != "magdy" {
 		t.Fatalf("spec %+v", s)
 	}
-	// A second push while the first runs is queued, not started in parallel.
+	// A second push while the first runs is queued, not started in parallel. It
+	// deploys the tip, read when its turn comes.
+	setTip(shaB)
 	body2 := `{"ref":"refs/heads/master","after":"` + shaB + `"}`
 	h.Set("X-Hub-Signature-256", sign("s3cret", body2))
 	m.Webhook("app1abcd", h, []byte(body2))
-	if q := m.Queued("app1abcd", "local"); q != shaB {
+	if q := m.Queued("app1abcd", "local"); q != "latest" {
 		t.Fatalf("queued %q", q)
 	}
 	fs.finish(StateSucceeded)
 	waitFor(t, "the queued deploy", func() bool { return len(fs.specs()) == 2 })
+	if s := fs.specs()[1]; s.Commit != shaB {
+		t.Fatalf("second deploy of %q", s.Commit)
+	}
 	fs.finish(StateFailed)
 	waitFor(t, "the failure to be recorded", func() bool {
 		snap := st.Snapshot()
@@ -563,6 +648,92 @@ func TestManagerWebhookDeploy(t *testing.T) {
 	}
 	if len(fs.specs()) != 2 {
 		t.Fatal("an ignored webhook started a deploy")
+	}
+}
+
+// TestWebhookReplay sends a genuinely signed delivery again, later: it must never
+// deploy the old commit it names, and a delivery ID already seen starts nothing.
+func TestWebhookReplay(t *testing.T) {
+	watchEvery = 20 * time.Millisecond
+	tipWait = 5 * time.Millisecond
+	repo, _ := fakeGit(t, shaB) // the branch has moved on to B
+	st, err := store.Open(filepath.Join(t.TempDir(), "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := store.App{ID: "app1abcd", Name: "site", Repo: repo, Branch: "master", Auth: "none",
+		Dir: "/opt/apps/site", Command: DefaultCommand, TimeoutMin: 5, WebhookSecret: "s3cret",
+		Targets: []store.AppTarget{{Server: "local", Auto: true}}}
+	_ = st.Update(func(s *store.State) error { s.Apps = []store.App{app}; return nil })
+	fs := &fakeServers{runs: map[string]*Run{}}
+	m := newTestManager(t, st, fs)
+
+	old := `{"ref":"refs/heads/master","after":"` + shaA + `"}` // a captured push of A
+	h := http.Header{}
+	h.Set("X-GitHub-Event", "push")
+	h.Set("X-GitHub-Delivery", "72d3162e-cc78-11e3-81ab-4c9367dc0958")
+	h.Set("X-Hub-Signature-256", sign("s3cret", old))
+	if code, msg := m.Webhook("app1abcd", h, []byte(old)); code != http.StatusAccepted {
+		t.Fatalf("%d %s", code, msg)
+	}
+	waitFor(t, "the deploy to start", func() bool { return len(fs.specs()) == 1 })
+	if c := fs.specs()[0].Commit; c != shaB {
+		t.Fatalf("a replayed webhook deployed %q, not the tip %s", c, shaB)
+	}
+	fs.finish(StateSucceeded)
+
+	code, msg := m.Webhook("app1abcd", h, []byte(old))
+	if code != http.StatusOK || !strings.Contains(msg, "received before") {
+		t.Fatalf("the same delivery again: %d %s", code, msg)
+	}
+	// Remembered per app: another app may get a delivery with the same ID.
+	if !m.firstDelivery("other123", DeliveryID(h)) {
+		t.Fatal("delivery IDs leak between apps")
+	}
+	time.Sleep(100 * time.Millisecond)
+	if n := len(fs.specs()); n != 1 {
+		t.Fatalf("%d deploys", n)
+	}
+}
+
+// TestWebhookWaitsForTip: a git host may answer from a replica a moment behind the
+// push. The deploy waits for the pushed commit instead of deploying the old tip.
+func TestWebhookWaitsForTip(t *testing.T) {
+	watchEvery = 20 * time.Millisecond
+	tipWait = 40 * time.Millisecond
+	defer func() { tipWait = 5 * time.Millisecond }()
+	repo, setTip := fakeGit(t, shaA)
+	st, err := store.Open(filepath.Join(t.TempDir(), "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := store.App{ID: "app1abcd", Name: "site", Repo: repo, Branch: "master", Auth: "none",
+		Dir: "/opt/apps/site", Command: DefaultCommand, TimeoutMin: 5, WebhookSecret: "s3cret",
+		Targets: []store.AppTarget{{Server: "local", Auto: true}}}
+	_ = st.Update(func(s *store.State) error { s.Apps = []store.App{app}; return nil })
+	fs := &fakeServers{runs: map[string]*Run{}}
+	m := newTestManager(t, st, fs)
+	go func() { time.Sleep(15 * time.Millisecond); setTip(shaB) }()
+	body := `{"ref":"refs/heads/master","after":"` + shaB + `"}`
+	h := http.Header{}
+	h.Set("X-Hub-Signature-256", sign("s3cret", body))
+	m.Webhook("app1abcd", h, []byte(body))
+	waitFor(t, "the deploy to start", func() bool { return len(fs.specs()) == 1 })
+	if c := fs.specs()[0].Commit; c != shaB {
+		t.Fatalf("deployed %q before the tip caught up", c)
+	}
+}
+
+func TestDeliveryMemoryBounded(t *testing.T) {
+	m := NewManager(context.Background(), nil, nil, nil)
+	for i := 0; i < maxDeliveries+50; i++ {
+		m.firstDelivery("app1abcd", "X-GitHub-Delivery:"+strconv.Itoa(i))
+	}
+	if n := len(m.deliveries); n > maxDeliveries {
+		t.Fatalf("%d deliveries remembered", n)
+	}
+	if m.firstDelivery("app1abcd", "") != true {
+		t.Fatal("a delivery without an ID was refused")
 	}
 }
 
@@ -614,4 +785,21 @@ func TestManagerPoll(t *testing.T) {
 	if snap := st.Snapshot(); snap.App("poll1234").Target("web2").Last != nil {
 		t.Fatal("the server without auto-deploy was deployed")
 	}
+}
+
+// newTestManager runs a manager until the test ends, then stops it and waits for its
+// jobs to end, so none is left reading the package's timings while the next test
+// changes them.
+func newTestManager(t *testing.T, st *store.Store, c Caller) *Manager {
+	ctx, cancel := context.WithCancel(context.Background())
+	m := NewManager(ctx, st, c, nil)
+	t.Cleanup(func() {
+		cancel()
+		waitFor(t, "the manager to stop", func() bool {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			return len(m.jobs) == 0
+		})
+	})
+	return m
 }

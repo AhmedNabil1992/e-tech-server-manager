@@ -215,7 +215,10 @@ type appInput struct {
 	Poll            bool       `json:"poll"`
 	PollMinutes     int        `json:"pollMinutes"`
 	ClearKnownHosts bool       `json:"clearKnownHosts"`
-	Targets         []struct {
+	// CopyFrom, on a new app, names the app it duplicates: what the panel never gets
+	// back (the token, secret values, the deploy key) is taken from that app.
+	CopyFrom string `json:"copyFrom"`
+	Targets  []struct {
 		Server string     `json:"server"`
 		Auto   bool       `json:"auto"`
 		Env    []envInput `json:"env"` // this server's own variables
@@ -288,18 +291,8 @@ func (in *appInput) check(snap *store.State, self string) error {
 	if !deploy.ValidBranch(in.Branch) {
 		return fmt.Errorf("%q is not a valid branch name", in.Branch)
 	}
-	switch in.Auth {
-	case "key":
-		if !rem.SSH {
-			return errors.New("a deploy key works with the SSH URL of the repository (git@github.com:owner/repo.git)")
-		}
-	case "token":
-		if rem.SSH {
-			return errors.New("an access token works with the HTTPS URL of the repository (https://github.com/owner/repo.git)")
-		}
-	case "none":
-	default:
-		return errors.New(`access must be "key", "token" or "none"`)
+	if err := deploy.CheckAccess(rem, in.Auth); err != nil {
+		return err
 	}
 	in.Token = strings.TrimSpace(in.Token)
 	if len(in.Token) > 1024 || strings.ContainsAny(in.Token, " \t\r\n") {
@@ -432,6 +425,13 @@ func (s *Server) postApp(w http.ResponseWriter, r *http.Request, u store.User) {
 		if err := in.check(st, ""); err != nil {
 			return err
 		}
+		if in.CopyFrom != "" {
+			src := st.App(in.CopyFrom)
+			if src == nil {
+				return errors.New("the app to copy no longer exists")
+			}
+			seedCopy(&a, src, in.Repo)
+		}
 		if len(st.Apps) >= 500 {
 			return errors.New("at most 500 apps")
 		}
@@ -448,6 +448,25 @@ func (s *Server) postApp(w http.ResponseWriter, r *http.Request, u store.User) {
 	s.checkLater(a.ID)
 	snap := s.st.Snapshot()
 	writeJSON(w, http.StatusCreated, s.appView(&snap, *snap.App(a.ID)))
+}
+
+// seedCopy gives a new app the saved secrets of src, so that apply keeps those the
+// panel sent back empty. Deploy history and the webhook secret are not copied. The
+// deploy key is kept only for the same repository: a git host takes a key only once.
+// The token goes only to the git host it was saved for.
+func seedCopy(a, src *store.App, repo string) {
+	from, err1 := deploy.ParseRemote(src.Repo)
+	to, err2 := deploy.ParseRemote(repo)
+	if err1 == nil && err2 == nil && from.Host == to.Host && from.Port == to.Port {
+		a.Token = src.Token
+	}
+	a.Env = slices.Clone(src.Env)
+	if src.Repo == repo {
+		a.KeyPriv, a.KeyPub, a.KnownHosts = src.KeyPriv, src.KeyPub, src.KnownHosts
+	}
+	for _, t := range src.Targets {
+		a.Targets = append(a.Targets, store.AppTarget{Server: t.Server, Env: slices.Clone(t.Env)})
+	}
 }
 
 func (s *Server) putApp(w http.ResponseWriter, r *http.Request, u store.User) {
@@ -568,6 +587,16 @@ func (s *Server) postAppCheck(w http.ResponseWriter, r *http.Request, _ store.Us
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "head": head})
 }
 
+// getAppCommits lists the newest commits of the app's branch, read from the repository.
+func (s *Server) getAppCommits(w http.ResponseWriter, r *http.Request, _ store.User) {
+	list, err := s.apps.AppCommits(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"commits": []deploy.Commit{}, "error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"commits": list})
+}
+
 var commitRe = regexp.MustCompile(`^[0-9a-f]{7,64}$`)
 
 func (s *Server) postAppDeploy(w http.ResponseWriter, r *http.Request, u store.User) {
@@ -614,11 +643,31 @@ func (s *Server) postAppCancel(w http.ResponseWriter, r *http.Request, _ store.U
 // postHook receives push events from GitHub, GitLab, Gitea or Forgejo. It needs no
 // sign-in and is open past the IP allowlist: the app's secret signs every delivery.
 func (s *Server) postHook(w http.ResponseWriter, r *http.Request) {
-	body, err := io.ReadAll(io.LimitReader(r.Body, 10<<20))
+	// Anyone may call it, so an address that keeps failing an app's signature is
+	// refused for a while before its body is even read. Counted per app: git hosts
+	// send everyone's webhooks from shared addresses, and a stranger's misconfigured
+	// hook must not block this app's real ones.
+	key := s.clientIP(r).String() + "|" + r.PathValue("id")
+	if !s.hooks.Allowed(key) {
+		writeErr(w, http.StatusTooManyRequests, "too many unsigned or wrongly signed webhooks, try again in 15 minutes")
+		return
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxHookBody+1))
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, "cannot read the body")
 		return
 	}
+	if len(body) > maxHookBody {
+		writeErr(w, http.StatusRequestEntityTooLarge, "the webhook body is larger than 5 MB")
+		return
+	}
 	status, msg := s.apps.Webhook(r.PathValue("id"), r.Header, body)
+	if status == http.StatusUnauthorized {
+		s.hooks.Fail(key)
+	}
 	writeJSON(w, status, map[string]string{"message": msg})
 }
+
+// maxHookBody is the largest webhook accepted. Push events list at most 20 commits, so
+// real ones are far smaller.
+const maxHookBody = 5 << 20

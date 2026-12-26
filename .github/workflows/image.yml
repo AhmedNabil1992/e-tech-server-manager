@@ -15,9 +15,17 @@ on:
     tags: ['v*']
   workflow_dispatch:
 
+# Actions are pinned to the commit of their release (the tag is in the comment), so a
+# moved or hijacked tag cannot change what runs with the registry password; Dependabot
+# proposes updates. Every image is signed with cosign (keyless: the signature names
+# this workflow), so a server can check an image came from here before running it:
+#   cosign verify ghcr.io/magdyelsayyad/mg-server-gate:latest \
+#     --certificate-identity-regexp '^https://github\.com/MagdyElsayyad/server-manager-tool/' \
+#     --certificate-oidc-issuer https://token.actions.githubusercontent.com
 permissions:
   contents: read
   packages: write
+  id-token: write # keyless signing
 
 concurrency:
   group: mg-server-gate-image-${{ github.ref }}
@@ -40,18 +48,20 @@ jobs:
           - target: runner
             image: ghcr.io/magdyelsayyad/mg-server-gate-runner
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
 
-      - uses: docker/login-action@v3
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5.10.0
         with:
           images: ${{ matrix.image }}
           tags: |
@@ -59,7 +69,8 @@ jobs:
             type=match,pattern=v(.*),group=1
             type=sha,format=short,priority=300
 
-      - uses: docker/build-push-action@v6
+      - id: build
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: .
           target: ${{ matrix.target }}
@@ -73,3 +84,15 @@ jobs:
             AGENT_IMAGE=${{ env.AGENT_IMAGE }}:latest
           cache-from: type=gha,scope=${{ matrix.target }}
           cache-to: type=gha,mode=max,scope=${{ matrix.target }}
+          # Records how the image was built (SLSA provenance) and what is in it.
+          provenance: mode=max
+          sbom: true
+
+      - uses: sigstore/cosign-installer@7e8b541eb2e61bf99390e1afd4be13a184e9ebc5 # v3.10.1
+
+      # Signs the pushed digest, which every tag of this build points at, keyless with
+      # this workflow's GitHub identity.
+      - name: Sign the image
+        env:
+          REF: ${{ matrix.image }}@${{ steps.build.outputs.digest }}
+        run: cosign sign --yes "$REF"

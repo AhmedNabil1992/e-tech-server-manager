@@ -47,15 +47,35 @@ type Manager struct {
 	notify Notifier
 	bg     context.Context
 
-	mu      sync.Mutex
-	jobs    map[string]*job // by app|server
-	polling map[string]bool
+	mu         sync.Mutex
+	jobs       map[string]*job // by app|server
+	polling    map[string]bool
+	deliveries map[string]time.Time // app|delivery ID of webhooks already handled
+
+	cmu     sync.Mutex
+	commits map[string]commitsSeen // newest commits of each app's branch, by app
 }
+
+// deliveryTTL is how long a webhook delivery ID is remembered, so the same signed
+// delivery cannot be sent again to start deploys.
+const (
+	deliveryTTL   = 24 * time.Hour
+	maxDeliveries = 5000
+	tipTries      = 4
+)
+
+// tipWait is the pause between reads of the branch when its tip is not yet the
+// pushed commit (a git host may answer from a replica a moment behind the push).
+var tipWait = 2 * time.Second
 
 type request struct {
 	Commit  string
 	Trigger string
 	User    string
+	// Expect is the commit a webhook says was pushed. It is never deployed on its
+	// word: a webhook deploys the branch's tip as the git host reports it, and Expect
+	// only says which tip to wait for (see tip).
+	Expect string
 }
 
 type job struct {
@@ -63,7 +83,8 @@ type job struct {
 }
 
 func NewManager(ctx context.Context, st *store.Store, c Caller, n Notifier) *Manager {
-	return &Manager{st: st, call: c, notify: n, bg: ctx, jobs: map[string]*job{}, polling: map[string]bool{}}
+	return &Manager{st: st, call: c, notify: n, bg: ctx, jobs: map[string]*job{}, polling: map[string]bool{},
+		deliveries: map[string]time.Time{}, commits: map[string]commitsSeen{}}
 }
 
 func key(app, server string) string { return app + "|" + server }
@@ -91,6 +112,10 @@ func (m *Manager) Queued(app, server string) string {
 // Deploy deploys an app to servers (its targets; all of them when servers is empty).
 // A server already deploying the app does this one right after, newest request first.
 func (m *Manager) Deploy(appID string, servers []string, commit, trigger, user string) (int, error) {
+	return m.deploy(appID, servers, request{Commit: commit, Trigger: trigger, User: user})
+}
+
+func (m *Manager) deploy(appID string, servers []string, req request) (int, error) {
 	snap := m.st.Snapshot()
 	a := snap.App(appID)
 	if a == nil {
@@ -109,7 +134,6 @@ func (m *Manager) Deploy(appID string, servers []string, commit, trigger, user s
 			return 0, fmt.Errorf("server %q is not a target of this app", s)
 		}
 	}
-	req := request{Commit: commit, Trigger: trigger, User: user}
 	for _, s := range servers {
 		m.start(appID, s, req, "")
 	}
@@ -243,14 +267,9 @@ func (m *Manager) once(appID, server string, req request) {
 	}
 	commit := req.Commit
 	if commit == "" {
-		// Name the commit up front, so every server gets the same one.
-		if h, learned, err := Head(ctx, a.Repo, a.Branch, access(a)); err == nil {
-			commit = h
-			m.learn(appID, learned)
-			if learned != "" {
-				a.KnownHosts = strings.TrimSpace(a.KnownHosts + "\n" + learned)
-			}
-		}
+		// Name the commit up front, so every server gets the same one. If the git host
+		// cannot be read, commit stays empty and the runner checks out the branch tip.
+		commit = m.tip(ctx, a, req.Expect)
 	}
 	ref := store.AppRunRef{State: StateStarting, Commit: commit, Trigger: req.Trigger, Started: time.Now()}
 	m.setLast(appID, server, ref)
@@ -284,6 +303,35 @@ func (m *Manager) once(appID, server string, req request) {
 	ref.ID, ref.State, ref.Message = run.ID, StateRunning, ""
 	m.setLast(appID, server, ref)
 	m.watch(ctx, a.Name, appID, server, ref, limit)
+}
+
+// tip reads the commit at the tip of a's branch ("" if the git host cannot be read).
+// With expect set (the commit a webhook named) it reads again for a few seconds until
+// the tip is that commit, then settles for whatever the tip is: an old delivery sent
+// again therefore deploys the current code, never the old commit it names.
+func (m *Manager) tip(ctx context.Context, a *store.App, expect string) string {
+	head := ""
+	for try := 0; try < tipTries; try++ {
+		h, learned, err := Head(ctx, a.Repo, a.Branch, access(a))
+		if learned != "" {
+			m.learn(a.ID, learned)
+			a.KnownHosts = strings.TrimSpace(a.KnownHosts + "\n" + learned)
+		}
+		if err != nil {
+			return head
+		}
+		head = h
+		if expect == "" || h == expect {
+			return h
+		}
+		select {
+		case <-ctx.Done():
+			return head
+		case <-time.After(tipWait):
+		}
+	}
+	log.Printf("deploy: %s: the webhook named %s, but the tip of %s is %s: deploying the tip", a.Name, short(expect), a.Branch, short(head))
+	return head
 }
 
 // follow resumes watching a run the core started before it restarted.
@@ -493,6 +541,10 @@ func (m *Manager) Webhook(appID string, h http.Header, body []byte) (int, string
 	if ignore != "" {
 		return http.StatusOK, ignore
 	}
+	if !m.firstDelivery(appID, DeliveryID(h)) {
+		log.Printf("deploy: %s: ignored a webhook delivery received before (%s)", a.Name, DeliveryID(h))
+		return http.StatusOK, "ignored: this delivery was received before; use Deploy in the panel to deploy again"
+	}
 	if push.Ref != "refs/heads/"+a.Branch {
 		return http.StatusOK, fmt.Sprintf("ignored: push to %s; this app deploys refs/heads/%s", push.Ref, a.Branch)
 	}
@@ -513,12 +565,57 @@ func (m *Manager) Webhook(appID string, h http.Header, body []byte) (int, string
 	if user == "" {
 		user = "webhook"
 	}
-	n, err := m.Deploy(appID, targets, push.After, "webhook", user)
+	// The signature proves who sent the body, not when: a delivery sent again later
+	// would name an old commit. So the deploy takes the tip of the branch from the git
+	// host itself, waiting a moment for it to become the pushed commit.
+	n, err := m.deploy(appID, targets, request{Trigger: "webhook", User: user, Expect: push.After})
 	if err != nil {
 		return http.StatusInternalServerError, err.Error()
 	}
-	log.Printf("deploy: %s: push of %s by %s, deploying to %d server(s)", a.Name, short(push.After), user, n)
-	return http.StatusAccepted, fmt.Sprintf("deploying %s to %d server(s)", short(push.After), n)
+	log.Printf("deploy: %s: push of %s by %s, deploying the tip of %s to %d server(s)", a.Name, short(push.After), user, a.Branch, n)
+	return http.StatusAccepted, fmt.Sprintf("deploying the tip of %s (pushed: %s) to %d server(s)", a.Branch, short(push.After), n)
+}
+
+// DeliveryID is the git host's ID of one webhook delivery ("" if it sends none).
+func DeliveryID(h http.Header) string {
+	for _, k := range []string{"X-GitHub-Delivery", "X-Gitea-Delivery", "X-Gogs-Delivery", "X-Gitlab-Event-UUID", "X-Gitlab-Webhook-UUID"} {
+		if v := strings.TrimSpace(h.Get(k)); v != "" {
+			if len(v) > 128 {
+				v = v[:128]
+			}
+			return k + ":" + v
+		}
+	}
+	return ""
+}
+
+// firstDelivery records a delivery ID and reports whether it is new.
+func (m *Manager) firstDelivery(appID, id string) bool {
+	if id == "" {
+		return true
+	}
+	k := appID + "|" + id
+	now := time.Now()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if t, ok := m.deliveries[k]; ok && now.Sub(t) < deliveryTTL {
+		return false
+	}
+	if len(m.deliveries) >= maxDeliveries {
+		for dk, t := range m.deliveries {
+			if now.Sub(t) >= deliveryTTL {
+				delete(m.deliveries, dk)
+			}
+		}
+		for dk := range m.deliveries { // still full: forget an arbitrary one
+			if len(m.deliveries) < maxDeliveries {
+				break
+			}
+			delete(m.deliveries, dk)
+		}
+	}
+	m.deliveries[k] = now
+	return true
 }
 
 // Run polls the branches of apps that poll, each at its own interval.

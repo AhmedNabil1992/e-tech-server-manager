@@ -89,7 +89,7 @@ func (s *Node) Handler() http.Handler {
 	m.HandleFunc("POST /domains/{id}/probe", s.postProbe)
 	m.HandleFunc("POST /domains/conflicts", s.postConflicts)
 
-	// backup and restore of this server's own settings (see server.getBackup)
+	// backup and restore of this server's own settings (see server.postBackup)
 	m.HandleFunc("GET /backup", s.getBackup)
 	m.HandleFunc("PUT /backup", s.putBackup)
 

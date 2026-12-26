@@ -148,6 +148,24 @@ func (l *Limiter) Allowed(ip string) bool {
 	return e.n < l.max
 }
 
+// Take counts one attempt and reports whether it may go ahead. Counting before the
+// attempt runs means requests sent in parallel cannot all slip past the limit while
+// the first ones are still checking their password. Reset forgets a success.
+func (l *Limiter) Take(ip string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	e, ok := l.m[ip]
+	if !ok || time.Since(e.first) > l.window {
+		l.m[ip] = &limitEntry{n: 1, first: time.Now()}
+		return true
+	}
+	if e.n >= l.max {
+		return false
+	}
+	e.n++
+	return true
+}
+
 func (l *Limiter) Fail(ip string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()

@@ -861,11 +861,11 @@ sudo docker ps --format '{{.Names}}\t{{.Ports}}' | grep -E 'mg-agent-nginx|mg-se
 
 <section class="doc" id="backup">
   <h2>Backup and restore<a class="anchor" href="#backup">#</a></h2>
-  <p><span class="ui">Settings → Backup and restore → Download backup</span> saves one JSON file with everything the gate is set up with: servers and their tokens, the core's certificate that agents trust, apps with their deploy keys and tokens, the domains of every server (read from each agent), alerts and the allowlist. A server that can't be reached is left out, and the page says which.</p>
-  <div class="note crit"><div class="h"><svg><use href="#i-shield"/></svg>The file holds secrets</div><p>Keep it somewhere safe.</p></div>
+  <p><span class="ui">Settings → Backup and restore → Download encrypted backup</span> saves one JSON file with everything the gate is set up with: servers and their tokens, the core's certificate that agents trust, apps with their deploy keys and tokens, the domains of every server (read from each agent), alerts and the allowlist. A server that can't be reached is left out, and the page says which.</p>
+  <div class="note crit"><div class="h"><svg><use href="#i-shield"/></svg>The file holds every secret, so it is encrypted</div><p>The gate asks for your password again and for a passphrase of at least 12 characters, and encrypts the file with it (Argon2id and AES-256-GCM). Only the date and how many servers, apps and domains it holds can be read without it. Keep the passphrase apart from the file: without it the backup cannot be restored. Files made before backups were encrypted still restore.</p></div>
   <p><span class="ui">Restore from file</span> replaces all of that with the file's contents:</p>
   <ol class="steps">
-    <li><span class="t">The core's own domains first</span><p>If nginx refuses them, nothing is changed.</p></li>
+    <li><span class="t">The core's own domains first</span><p>Pick the file and enter its passphrase. If nginx refuses the domains, nothing is changed.</p></li>
     <li><span class="t">Then servers, apps, alerts and allowlist</span><p>A file whose allowlist doesn't include your IP is refused, so a restore can't lock you out.</p></li>
     <li><span class="t">Then each linked agent gets its domains back</span><p>The page lists every server with the result.</p></li>
   </ol>
@@ -906,7 +906,8 @@ sudo docker compose up -d</pre></div>
       <tr><td><code>GATE_SAMPLE_INTERVAL</code></td><td><code>15s</code></td><td>Host sampling rate (containers: twice this).</td></tr>
       <tr><td><code>GATE_BIND</code> / <code>GATE_PORT</code></td><td><code>127.0.0.1</code> / <code>7070</code></td><td>Where the gate's own port is published. <code>setup -port &lt;n&gt;</code> sets <code>0.0.0.0</code> / <code>&lt;n&gt;</code>.</td></tr>
       <tr><td><code>GATE_HTTP_PORT</code> / <code>GATE_HTTPS_PORT</code></td><td><code>80</code> / <code>443</code></td><td>Host ports of the bundled nginx. Keep 80 and 443; see <a href="#nginx-ports">below</a>.</td></tr>
-      <tr><td><code>GATE_TRUSTED_PROXIES</code></td><td class="muted">private ranges</td><td>Proxies whose <code>X-Forwarded-For</code> is believed.</td></tr>
+      <tr><td><code>GATE_CLOUDFLARE</code></td><td class="muted">on</td><td>Read the visitor's real IP when a domain is proxied through Cloudflare. The gate trusts Cloudflare's edge ranges behind its nginx, refreshed from cloudflare.com once a day. <code>off</code> turns this off.</td></tr>
+      <tr><td><code>GATE_TRUSTED_PROXIES</code></td><td class="muted">none</td><td>Extra proxies in front of nginx, such as a load balancer, whose <code>X-Forwarded-For</code> is believed. The gate always trusts its own nginx container, whose addresses it reads from Docker.</td></tr>
       <tr><td><code>GATE_RUNNER_IMAGE</code></td><td><code>…/mg-server-gate-runner:latest</code></td><td>Image app deploys run in on this server (also an agent setting). Needs <code>sh</code>, git, ssh and the docker CLI. Older compose files don't pass it on: add <code>GATE_RUNNER_IMAGE: ${GATE_RUNNER_IMAGE:-}</code> under <code>environment</code>, or run <code>setup -force</code>.</td></tr>
     </tbody>
   </table></div>
@@ -942,7 +943,7 @@ sudo docker compose up -d</pre></div>
     <li><span class="t">SSL/TLS → Edge Certificates: turn Always Use HTTPS off</span><p>Otherwise Cloudflare redirects the gate's pre-certificate check, which doesn't follow redirects, so it fails with “does not point at this server yet (HTTP 301)”. Keep <b>Force HTTPS</b> on in the gate's domain form instead: nginx does the same redirect and still lets Let's Encrypt through.</p></li>
     <li><span class="t">Don't block Let's Encrypt</span><p>Keep Under Attack mode off. If a WAF or Bot Fight rule challenges visitors, add an exception for <code>/.well-known/acme-challenge/</code>.</p></li>
     <li><span class="t">Leave “Only allow these IPs” empty on proxied domains</span><p>Every visit arrives from a Cloudflare address, so an allowlist blocks everyone, you included. Use Cloudflare's WAF or Access rules for IP limits.</p></li>
-    <li><span class="t">Keep the gate's own domain on DNS only</span><p>If it's proxied, <span class="ui">Add my IP</span> saves a Cloudflare IP instead of yours, and the gate's allowlist stops protecting anything.</p></li>
+    <li><span class="t">The gate's own domain works either way</span><p>The gate knows Cloudflare's addresses and reads your real IP from what Cloudflare forwards, so <span class="ui">Add my IP</span>, the allowlist and the sign-in limit see you, not Cloudflare. The list is loaded from cloudflare.com once a day, with a copy built in; <code>GATE_CLOUDFLARE=off</code> turns this off. DNS only is still simpler.</p></li>
   </ol>
   <div class="table"><table>
     <thead><tr><th></th><th>Proxied (orange cloud)</th><th>DNS only (grey cloud)</th></tr></thead>
@@ -950,7 +951,7 @@ sudo docker compose up -d</pre></div>
       <tr><td>SSL/TLS mode</td><td>Full (strict)</td><td class="muted">Not used</td></tr>
       <tr><td>Always Use HTTPS</td><td>Off</td><td class="muted">Not used</td></tr>
       <tr><td>“Only allow these IPs” in the gate</td><td>Leave empty</td><td class="yes">Works</td></tr>
-      <tr><td>Good for the gate's own domain</td><td class="no">No</td><td class="yes">Yes</td></tr>
+      <tr><td>Good for the gate's own domain</td><td class="yes">Yes</td><td class="yes">Yes (simpler)</td></tr>
     </tbody>
   </table></div>
 </section>
@@ -965,11 +966,11 @@ sudo docker compose up -d</pre></div>
   </div>
   <div class="cards">
     <div class="card"><h3>Sign-in</h3><p>Username and password from <code>.env</code> (at least 12 characters). Only a bcrypt hash is stored, re-applied at every start. No second factor: use a long random password. <code>setup</code> makes <code>.env</code> mode 600.</p></div>
-    <div class="card"><h3>IP allowlist first</h3><p>Checked before anything else. Only <code>/healthz</code>, the ACME path and <code>/hooks/&lt;app id&gt;</code> are open. Webhooks need the app's HMAC signature (or GitLab token) and can only deploy that app's branch.</p></div>
+    <div class="card"><h3>IP allowlist first</h3><p>Checked before anything else. Only <code>/healthz</code>, the ACME path and <code>/hooks/&lt;app id&gt;</code> are open. Webhooks need the app's HMAC signature (or GitLab token), can only deploy that app's branch, and deploy its tip as the git host reports it, so a delivery sent again can't roll an app back.</p></div>
     <div class="card"><h3>Secrets at rest</h3><p>Deploy keys, access tokens and app <code>.env</code> contents live in the core's <code>state.json</code> (mode 600). Back it up and keep it private.</p></div>
-    <div class="card"><h3>Rate limits &amp; sessions</h3><p>8 failed sign-ins per IP per 15 minutes. Sessions live in memory for 12 hours; a restart signs everyone out.</p></div>
+    <div class="card"><h3>Rate limits &amp; sessions</h3><p>8 failed sign-ins per IP per 15 minutes. The IP is the connection's own unless it comes from the gate's nginx, so <code>X-Forwarded-For</code> can't fake it. Sessions live in memory for 12 hours; a restart signs everyone out.</p></div>
     <div class="card"><h3>Browser hardening</h3><p>Changes need a custom header and a same-origin check (CSRF). Cookies are <code>HttpOnly</code> and <code>SameSite=Strict</code>. Strict Content-Security-Policy.</p></div>
-    <div class="card"><h3>Input checking</h3><p>Domains, container names, IPs and ports match strict patterns before reaching nginx. “Extra nginx directives” is the one free-form field, and <code>nginx -t</code> still checks it.</p></div>
+    <div class="card"><h3>Input checking</h3><p>Domains, container names, IPs and ports match strict patterns before reaching nginx. “Extra nginx directives” is the one free-form field: it may hold blocks of its own but can't close the <code>location</code> it is in or leave a quote open, and <code>nginx -t</code> still checks it.</p></div>
     <div class="card"><h3>Localhost by default</h3><p>The port binds to <code>127.0.0.1</code>. <code>setup -port</code> exposes plain HTTP: use it only to get started, then switch to HTTPS and bind back.</p></div>
     <div class="card"><h3>Locked-down container</h3><p>Read-only filesystem, no Linux capabilities, and <code>no-new-privileges</code>.</p></div>
   </div>

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -31,6 +32,9 @@ type Server struct {
 	sessions *auth.Sessions
 	limiter  *auth.Limiter
 	allow    atomic.Pointer[[]netip.Prefix]
+	proxies  atomic.Pointer[[]netip.Prefix] // the nginx in front of the gate
+	cloud    atomic.Pointer[[]netip.Prefix] // Cloudflare's edge, when GATE_CLOUDFLARE is on
+	hooks    *auth.Limiter                  // failed webhook signatures, by IP
 	Version  string
 }
 
@@ -50,6 +54,7 @@ func New(ctx context.Context, d Deps) *Server {
 		static: d.Static, Version: d.Version,
 		sessions: auth.NewSessions(12 * time.Hour),
 		limiter:  auth.NewLimiter(8, 15*time.Minute),
+		hooks:    auth.NewLimiter(30, 15*time.Minute),
 	}
 	s.reloadAllowlist()
 	s.apps = deploy.NewManager(ctx, d.Store, nodeCaller{s}, s.notifyDeploy)
@@ -65,6 +70,7 @@ func New(ctx context.Context, d Deps) *Server {
 			case <-t.C:
 				s.sessions.Sweep()
 				s.limiter.Sweep()
+				s.hooks.Sweep()
 			}
 		}
 	}()
@@ -96,15 +102,63 @@ func (s *Server) ipAllowed(a netip.Addr) bool {
 	return len(list) == 0 || contains(list, a)
 }
 
-// clientIP trusts X-Forwarded-For only when the connection comes from a trusted proxy
-// (nginx on the Docker network), and then takes the right-most untrusted address.
+// SetProxies replaces the addresses of the nginx in front of the gate, which are
+// trusted to set X-Forwarded-For. main keeps them current as nginx is recreated.
+func (s *Server) SetProxies(addrs []netip.Addr) {
+	list := make([]netip.Prefix, 0, len(addrs))
+	for _, a := range addrs {
+		if a.IsValid() {
+			a = a.Unmap()
+			list = append(list, netip.PrefixFrom(a, a.BitLen()))
+		}
+	}
+	s.proxies.Store(&list)
+}
+
+// SetCloudflare replaces the ranges of Cloudflare's edge, which main keeps current.
+// Cloudflare appends the address that reached it to X-Forwarded-For, so behind it
+// the gate sees the visitor rather than the edge server.
+func (s *Server) SetCloudflare(list []netip.Prefix) {
+	list = slices.Clone(list)
+	s.cloud.Store(&list)
+}
+
+// trusted reports whether a is a proxy that may connect to the gate with an
+// X-Forwarded-For that is believed: the gate's own nginx, plus what
+// GATE_TRUSTED_PROXIES adds. Never whole private ranges: then anyone on the LAN, any
+// container, or any local user of the published port (which arrives from the Docker
+// gateway) could pick the IP the gate sees.
+func (s *Server) trusted(a netip.Addr) bool {
+	if contains(s.cfg.TrustedProxies, a) {
+		return true
+	}
+	p := s.proxies.Load()
+	return p != nil && contains(*p, a)
+}
+
+// trustedHop reports whether a, found in X-Forwarded-For behind a trusted proxy, is
+// a proxy too: one of those, or Cloudflare's edge in front of nginx. Cloudflare is
+// trusted only there, never as the connection itself, since it reaches nginx and not
+// the gate's port. That is harmless when Cloudflare is not in front: its addresses
+// then never appear, and a visitor reaching nginx directly is seen as itself.
+func (s *Server) trustedHop(a netip.Addr) bool {
+	if s.trusted(a) {
+		return true
+	}
+	c := s.cloud.Load()
+	return c != nil && contains(*c, a)
+}
+
+// clientIP trusts X-Forwarded-For only when the connection comes from a trusted
+// proxy, and then takes the right-most address that is not one: every address left
+// of it was written by the client itself.
 func (s *Server) clientIP(r *http.Request) netip.Addr {
 	ap, err := netip.ParseAddrPort(r.RemoteAddr)
 	if err != nil {
 		return netip.Addr{}
 	}
 	remote := ap.Addr().Unmap()
-	if !contains(s.cfg.TrustedProxies, remote) {
+	if !s.trusted(remote) {
 		return remote
 	}
 	var hops []netip.Addr
@@ -116,15 +170,9 @@ func (s *Server) clientIP(r *http.Request) netip.Addr {
 		}
 	}
 	for i := len(hops) - 1; i >= 0; i-- {
-		if !contains(s.cfg.TrustedProxies, hops[i]) {
+		if !s.trustedHop(hops[i]) {
 			return hops[i]
 		}
-	}
-	if len(hops) > 0 {
-		return hops[0] // every hop is private: a LAN client through nginx
-	}
-	if a, err := netip.ParseAddr(strings.TrimSpace(r.Header.Get("X-Real-IP"))); err == nil {
-		return a.Unmap()
 	}
 	return remote
 }
@@ -134,7 +182,7 @@ func (s *Server) isHTTPS(r *http.Request) bool {
 		return true
 	}
 	ap, err := netip.ParseAddrPort(r.RemoteAddr)
-	return err == nil && contains(s.cfg.TrustedProxies, ap.Addr().Unmap()) &&
+	return err == nil && s.trusted(ap.Addr().Unmap()) &&
 		strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
 }
 
@@ -167,6 +215,9 @@ func (s *Server) wrap(next http.Handler) http.Handler {
 		}
 		if strings.HasPrefix(p, "/api/") {
 			h.Set("Cache-Control", "no-store")
+			// The API answers data, never pages: should anything here (an agent's
+			// answer, a log) open as a document, it runs no script and loads nothing.
+			h.Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; sandbox")
 			if r.Method != http.MethodGet && r.Method != http.MethodHead {
 				// CSRF: browsers cannot add this header cross-site without a preflight
 				// the gate never approves; the Origin check backs it up.

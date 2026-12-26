@@ -74,7 +74,10 @@ func (in *domainInput) normalise(d *store.Domain) error {
 		host = ""
 	case "address":
 		h := strings.ToLower(host)
-		if _, err := netip.ParseAddr(h); err != nil && !hostRe.MatchString(h) && !labelRe.MatchString(h) {
+		// An IPv6 zone (fe80::1%eth0) may hold any character, ";" and "}" included,
+		// and would go into the vhost as it is: refuse it.
+		a, err := netip.ParseAddr(h)
+		if (err != nil || a.Zone() != "") && !hostRe.MatchString(h) && !labelRe.MatchString(h) {
 			return fmt.Errorf("%q is not a valid IP or host name", host)
 		}
 		host = h
@@ -99,11 +102,108 @@ func (in *domainInput) normalise(d *store.Domain) error {
 	if len(in.Extra) > 4000 {
 		return errors.New("extra directives are limited to 4000 characters")
 	}
+	if err := checkExtra(in.Extra); err != nil {
+		return err
+	}
 	d.Names, d.TargetKind, d.TargetHost, d.TargetPort, d.TargetTLS = names, in.TargetKind, host, in.TargetPort, in.TargetTLS
 	d.HTTPS, d.ForceHTTPS, d.WebSockets, d.MaxBodyMB, d.AllowIPs = in.HTTPS, in.ForceHTTPS && in.HTTPS, in.WebSockets, in.MaxBodyMB, allow
 	d.Extra = strings.TrimSpace(in.Extra)
 	if in.Enabled != nil {
 		d.Enabled = *in.Enabled
+	}
+	return nil
+}
+
+// checkExtra keeps extra directives inside the location they are written into. They
+// may hold blocks of their own (if, nested location), but may not close the location
+// or server around them, nor leave a quote open, which would swallow the lines the
+// gate writes after them: either would let them add a server of their own, for
+// example one serving the certificate folder.
+//
+// It follows the states of nginx's own tokenizer (ngx_conf_read_token) exactly, since
+// any difference is a way past it: "#" and quotes count only where a token starts
+// (inside a word they are ordinary, so `a#  }` does close the block), a backslash
+// escapes the next character anywhere, "}" inside a word is part of the word, and
+// "{" right after "$" belongs to a ${variable}.
+func checkExtra(s string) error {
+	depth := 0
+	lastSpace := true // between tokens
+	var dq, sq, esc, comment, variable, needSpace bool
+	space := func(c byte) bool { return c == ' ' || c == '\t' || c == '\r' || c == '\n' }
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case comment:
+			comment = c != '\n'
+			continue
+		case esc:
+			esc = false
+			continue
+		case needSpace: // right after a closing quote
+			switch {
+			case space(c) || c == ';':
+			case c == '{':
+				depth++
+			default:
+				return errors.New("extra directives: put a space or ; after a quoted string")
+			}
+			needSpace, lastSpace = false, true
+			continue
+		}
+		if lastSpace {
+			switch c {
+			case ' ', '\t', '\r', '\n', ';':
+			case '{':
+				depth++
+			case '}':
+				if depth--; depth < 0 {
+					return errors.New("extra directives cannot close the location they are in: remove the extra }")
+				}
+			case '#':
+				comment = true
+			case '\\':
+				esc, lastSpace = true, false
+			case '"':
+				dq, lastSpace = true, false
+			case '\'':
+				sq, lastSpace = true, false
+			case '$':
+				variable, lastSpace = true, false
+			default:
+				lastSpace = false
+			}
+			continue
+		}
+		// inside a token
+		if c == '{' && variable {
+			continue
+		}
+		variable = false
+		switch {
+		case c == '\\':
+			esc = true
+		case c == '$':
+			variable = true
+		case dq:
+			if c == '"' {
+				dq, needSpace = false, true
+			}
+		case sq:
+			if c == '\'' {
+				sq, needSpace = false, true
+			}
+		case space(c) || c == ';':
+			lastSpace = true
+		case c == '{':
+			lastSpace = true
+			depth++
+		}
+	}
+	if dq || sq {
+		return errors.New("extra directives: a quote is never closed")
+	}
+	if depth != 0 {
+		return errors.New("extra directives: a { is never closed")
 	}
 	return nil
 }

@@ -13,12 +13,14 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"mime"
 	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/netip"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -122,7 +124,7 @@ func NewSecret() string { return base64.RawURLEncoding.EncodeToString(link.NewSe
 func CheckAddress(addr string, port int) (string, error) {
 	a := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(addr)), ".")
 	a = strings.TrimSuffix(strings.TrimPrefix(a, "["), "]")
-	if _, err := netip.ParseAddr(a); err != nil && (!hostRe.MatchString(a) || len(a) > 253) {
+	if ip, err := netip.ParseAddr(a); (err != nil || ip.Zone() != "") && (!hostRe.MatchString(a) || len(a) > 253) {
 		return "", fmt.Errorf("%q is not a valid IP address or host name", addr)
 	}
 	if port < 1 || port > 65535 {
@@ -413,6 +415,36 @@ func (m *Manager) Status(id string) Status {
 	return m.status[id]
 }
 
+// agentHeaders are the only response headers an agent's answer keeps.
+var agentHeaders = []string{"Content-Type", "Content-Length", "Content-Encoding", "Cache-Control", "Date",
+	"Last-Modified", "Etag", "X-Accel-Buffering"}
+
+// agentTypes are the content types the node API answers with. Anything else is
+// served as a download.
+var agentTypes = []string{"application/json", "text/plain", "text/event-stream", "application/x-ndjson"}
+
+// cleanAgentResponse keeps a compromised agent from acting in the panel. Its answers
+// are served from the core's own origin, so HTML or a script from it would run with
+// the signed-in admin's rights over every server; a cookie or CORS header of its own
+// would reach the core's sessions. Only the headers the panel needs pass, with a
+// known content type.
+func cleanAgentResponse(resp *http.Response) error {
+	kept := http.Header{}
+	for _, k := range agentHeaders {
+		if v := resp.Header.Values(k); len(v) > 0 {
+			kept[http.CanonicalHeaderKey(k)] = v
+		}
+	}
+	mt, _, _ := mime.ParseMediaType(kept.Get("Content-Type"))
+	if !slices.Contains(agentTypes, mt) {
+		kept.Set("Content-Type", "application/octet-stream")
+		kept.Set("Content-Disposition", "attachment")
+	}
+	kept.Set("X-Content-Type-Options", "nosniff")
+	resp.Header = kept
+	return nil
+}
+
 // Proxy forwards a node API call (path without prefix, e.g. /containers) to an agent.
 func (m *Manager) Proxy(w http.ResponseWriter, r *http.Request, id, user string) {
 	snap := m.st.Snapshot()
@@ -443,6 +475,7 @@ func (m *Manager) Proxy(w http.ResponseWriter, r *http.Request, id, user string)
 			}
 			pr.Out.Header.Set(node.UserHeader, user)
 		},
+		ModifyResponse: cleanAgentResponse,
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			if errors.Is(err, context.Canceled) {
 				return

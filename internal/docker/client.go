@@ -142,6 +142,7 @@ func (c *Client) Containers(ctx context.Context, all bool) ([]Container, error) 
 type Endpoint struct {
 	NetworkID string   `json:"NetworkID"`
 	IPAddress string   `json:"IPAddress"`
+	IPv6      string   `json:"GlobalIPv6Address"`
 	Gateway   string   `json:"Gateway"`
 	Aliases   []string `json:"Aliases"`
 }

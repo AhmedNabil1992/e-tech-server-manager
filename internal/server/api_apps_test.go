@@ -75,3 +75,32 @@ func fmtEnv(l []deploy.EnvVar) string {
 	}
 	return strings.Join(p, " ")
 }
+
+func TestAppCopy(t *testing.T) {
+	src := &store.App{ID: "src", Repo: "https://github.com/o/r.git", Auth: "token", Token: "tok", KeyPriv: "priv",
+		Env: []store.AppEnv{{Name: "KEY", Value: "s3cret", Secret: true}},
+		Targets: []store.AppTarget{{Server: fleet.LocalID, Deployed: "abc", Env: []store.AppEnv{{Name: "HERE", Value: "x", Secret: true}}}}}
+	in := appInput{Name: "copy", Repo: src.Repo, Auth: "token", Env: []envInput{{Name: "KEY", Secret: true}}}
+	in.Targets = append(in.Targets, struct {
+		Server string     `json:"server"`
+		Auto   bool       `json:"auto"`
+		Env    []envInput `json:"env"`
+	}{Server: fleet.LocalID, Env: []envInput{{Name: "HERE", Secret: true}}})
+	a := &store.App{}
+	seedCopy(a, src, in.Repo)
+	if err := in.apply(a); err != nil {
+		t.Fatal(err)
+	}
+	if a.Token != "tok" || a.Env[0].Value != "s3cret" || a.KeyPriv != "priv" {
+		t.Errorf("secrets not copied: %+v", a)
+	}
+	if tg := a.Targets[0]; tg.Deployed != "" || tg.Env[0].Value != "x" {
+		t.Errorf("target: %+v", tg)
+	}
+	// Another host: neither the token nor the key goes there.
+	b := &store.App{}
+	seedCopy(b, src, "https://gitlab.com/o/r.git")
+	if b.Token != "" || b.KeyPriv != "" {
+		t.Errorf("secrets sent to another host: %+v", b)
+	}
+}

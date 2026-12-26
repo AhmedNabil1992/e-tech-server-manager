@@ -467,11 +467,13 @@ push ─► webhook /hooks/<app> ─┐
 
 ## Backup and restore
 
-**Settings → Backup and restore → Download backup** saves one JSON file with everything the gate is set up with: the servers and their tokens, the core's certificate that the agents trust, apps with their deploy keys and tokens, the domains of every server (read from each agent), alerts and the allowlist. The file holds secrets: keep it somewhere safe. A server that can't be reached is left out of the file, and the page says which.
+**Settings → Backup and restore → Download encrypted backup** saves one JSON file with everything the gate is set up with: the servers and their tokens, the core's certificate that the agents trust, apps with their deploy keys and tokens, the domains of every server (read from each agent), alerts and the allowlist. A server that can't be reached is left out of the file, and the page says which.
+
+Because the file holds every secret, the gate asks for your password again and for a passphrase of at least 12 characters, and encrypts the file with it (Argon2id and AES-256-GCM). Only the date and how many servers, apps and domains it holds are readable without the passphrase. Keep the passphrase apart from the file: without it the backup cannot be restored. Files made before backups were encrypted still restore.
 
 **Restore from file** replaces all of that with the file's contents:
 
-1. The core's own domains go first. If nginx refuses them, nothing is changed.
+1. Pick the file and enter its passphrase. The core's own domains go first. If nginx refuses them, nothing is changed.
 2. Then the servers, apps, alerts and allowlist. A file whose allowlist doesn't include your IP is refused, so a restore can't lock you out.
 3. Then each linked agent gets its domains back. The page lists every server with the result.
 
@@ -499,11 +501,11 @@ sudo docker compose up -d
 The gate holds the Docker socket, so **anyone who can sign in is effectively root on the server.** With agents, that means root on every linked server too, so the core's password and allowlist protect them all. It is built around that:
 
 - Sign-in is a username and password, set in `.env` (`GATE_ADMIN_USER`, `GATE_ADMIN_PASSWORD`, at least 12 characters). The gate stores only a bcrypt hash and re-applies `.env` at every start. Use a long random password: with no second factor, the password and the IP allowlist are the only locks. Keep `.env` readable only by root (`setup` creates it with mode 600).
-- An IP allowlist (from `GATE_ALLOWED_IPS` plus the list in Settings) is checked before anything else. Only `/healthz`, the ACME challenge path and app webhooks (`/hooks/<app id>`) are open to everyone. A webhook is refused unless it carries the app's HMAC signature (or GitLab token), and it can only deploy the app's own branch to the servers you chose.
+- An IP allowlist (from `GATE_ALLOWED_IPS` plus the list in Settings) is checked before anything else. Only `/healthz`, the ACME challenge path and app webhooks (`/hooks/<app id>`) are open to everyone. A webhook is refused unless it carries the app's HMAC signature (or GitLab token), and it can only deploy the app's own branch to the servers you chose. A webhook never deploys the commit its body names: the core reads the branch's tip from the git host and deploys that, so a delivery sent again later can't roll an app back. Each delivery ID is accepted once, and an address that keeps sending wrongly signed deliveries to an app is refused for 15 minutes.
 - App deploy keys, access tokens and `.env` contents are stored in the core's `state.json` (mode 600). Back it up and keep it private.
-- Failed sign-ins are limited to 8 per IP per 15 minutes. Sessions live in memory for 12 hours, so a restart signs everyone out.
-- Changes require a custom header and a same-origin check (CSRF). Cookies are `HttpOnly` and `SameSite=Strict`. The UI is served with a strict Content-Security-Policy.
-- Domain names, container names, IPs and ports are checked against strict patterns before they reach an nginx file. "Extra nginx directives" is the one free-form field, and `nginx -t` still checks it.
+- Sign-ins are limited to 8 failures per IP per 15 minutes. The IP is the connection's own unless it comes from the gate's nginx (or `GATE_TRUSTED_PROXIES`), so a client can't pick another one with `X-Forwarded-For`. Behind nginx, Cloudflare's edge is skipped too, so a visit through Cloudflare counts against the visitor, not the edge server. Sessions live in memory for 12 hours, so a restart signs everyone out.
+- Changes require a custom header and a same-origin check (CSRF). Cookies are `HttpOnly` and `SameSite=Strict`. The UI is served with a strict Content-Security-Policy, and API answers with one that runs no script at all. What an agent answers passes through the core with only the headers the panel needs and a known content type, so a compromised agent can't run code in the panel.
+- Domain names, container names, IPs and ports are checked against strict patterns before they reach an nginx file. "Extra nginx directives" is the one free-form field: it may hold blocks of its own but can't close the `location` it is written into or leave a quote open, and `nginx -t` still checks it.
 - The port is bound to `127.0.0.1` by default. `setup -port` publishes it to the internet over plain HTTP: use that only to get started, then switch to an HTTPS domain and set `GATE_BIND=127.0.0.1` again.
 - The container runs with a read-only filesystem, no Linux capabilities and `no-new-privileges`.
 
@@ -529,7 +531,8 @@ Allowlist lockout: set `GATE_ALLOWED_IPS=<your ip>` in `.env` and run `docker co
 | `GATE_SAMPLE_INTERVAL` | `15s` | Host sampling rate (containers: twice this). |
 | `GATE_BIND` / `GATE_PORT` | `127.0.0.1` / `7070` | Where the gate's own port is published. `setup -port <n>` sets `0.0.0.0` / `<n>`, which opens it at `http://<server-ip>:<n>`. |
 | `GATE_HTTP_PORT` / `GATE_HTTPS_PORT` | `80` / `443` | Host ports of the bundled nginx. Keep 80 and 443; see "Changing the nginx ports" below. |
-| `GATE_TRUSTED_PROXIES` | private ranges | Proxies whose `X-Forwarded-For` is believed. |
+| `GATE_CLOUDFLARE` | `on` | Read the visitor's real IP when a domain is proxied through Cloudflare. The gate trusts Cloudflare's edge ranges behind its nginx, refreshed from cloudflare.com once a day. `off` turns this off. |
+| `GATE_TRUSTED_PROXIES` | (none) | Extra proxies in front of nginx, such as a load balancer, whose `X-Forwarded-For` is believed. The gate always trusts its own nginx container, whose addresses it reads from Docker. |
 | `GATE_RUNNER_IMAGE` | `ghcr.io/magdyelsayyad/mg-server-gate-runner:latest` | Image app deploys run in, on this server (also an agent setting). It needs `sh`, git, ssh and the docker CLI. Older compose files don't pass it on: add `GATE_RUNNER_IMAGE: ${GATE_RUNNER_IMAGE:-}` under `environment`, or run `setup -force`. |
 
 ### Changing the nginx ports
@@ -562,14 +565,14 @@ Domains whose Cloudflare record is **DNS only** (grey cloud) need nothing extra.
 2. **SSL/TLS → Edge Certificates: turn Always Use HTTPS off.** When it's on, Cloudflare redirects every `http://` request, including the check the gate makes before asking Let's Encrypt for a certificate. That check doesn't follow redirects, so it fails with "does not point at this server yet (HTTP 301)". Keep **Force HTTPS** on in the gate's domain form instead: nginx then does the same redirect and still lets Let's Encrypt through.
 3. **Don't block Let's Encrypt.** Keep Under Attack mode off for these domains. If a WAF or Bot Fight rule challenges visitors, add an exception for the path `/.well-known/acme-challenge/`, or certificates can't be issued or renewed.
 4. **Leave "Only allow these IPs" empty on proxied domains.** Behind the orange cloud, every visit reaches nginx from a Cloudflare address, so an allowlist there blocks everyone, you included. If you need IP limits, use Cloudflare's WAF or Access rules.
-5. **Keep the gate's own domain (for example `panel.example.com`) on DNS only.** If it's proxied, **Add my IP** in Settings saves a Cloudflare IP instead of yours, and the gate's allowlist stops protecting anything.
+5. **The gate's own domain (for example `panel.example.com`) works either way.** The gate knows Cloudflare's addresses and reads the visitor's real IP from what Cloudflare forwards, so **Add my IP**, the allowlist and the sign-in limit see you, not Cloudflare. It loads Cloudflare's list from cloudflare.com once a day, with a copy built in for when that fails; set `GATE_CLOUDFLARE=off` to turn this off. DNS only is still simpler: nothing between you and the gate.
 
 | | Proxied (orange cloud) | DNS only (grey cloud) |
 |---|---|---|
 | SSL/TLS mode | Full (strict) | Not used |
 | Always Use HTTPS | Off | Not used |
 | "Only allow these IPs" in the gate | Leave empty | Works |
-| Good for the gate's own domain | No | Yes |
+| Good for the gate's own domain | Yes | Yes (simpler) |
 
 ## Develop
 

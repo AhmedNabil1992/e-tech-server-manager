@@ -25,6 +25,7 @@ func (s *Server) routes(m *http.ServeMux) {
 	m.HandleFunc("GET /api/apps", s.authed(s.getApps))
 	m.HandleFunc("POST /api/apps", s.authed(s.postApp))
 	m.HandleFunc("GET /api/apps/{id}", s.authed(s.getApp))
+	m.HandleFunc("GET /api/apps/{id}/commits", s.authed(s.getAppCommits))
 	m.HandleFunc("PUT /api/apps/{id}", s.authed(s.putApp))
 	m.HandleFunc("DELETE /api/apps/{id}", s.authed(s.deleteApp))
 	m.HandleFunc("POST /api/apps/{id}/key", s.authed(s.postAppKey))
@@ -37,6 +38,6 @@ func (s *Server) routes(m *http.ServeMux) {
 	// the gate itself
 	m.HandleFunc("GET /api/security", s.authed(s.getSecurity))
 	m.HandleFunc("PUT /api/security/allowlist", s.authed(s.putAllowlist))
-	m.HandleFunc("GET /api/backup", s.authed(s.getBackup))
+	m.HandleFunc("POST /api/backup", s.authed(s.postBackup))
 	m.HandleFunc("POST /api/restore", s.authed(s.postRestore))
 }

@@ -26,7 +26,7 @@ func (s *Server) postLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ip := s.clientIP(r).String()
-	if !s.limiter.Allowed(ip) {
+	if !s.limiter.Take(ip) {
 		writeErr(w, http.StatusTooManyRequests, "too many failed sign-ins, try again in 15 minutes")
 		return
 	}
@@ -37,7 +37,6 @@ func (s *Server) postLogin(w http.ResponseWriter, r *http.Request) {
 		hash = u.PassHash
 	}
 	if !auth.CheckPasswordOrDummy(hash, in.Password) {
-		s.limiter.Fail(ip)
 		log.Printf("auth: failed sign-in for %q from %s", in.Username, ip)
 		writeErr(w, http.StatusUnauthorized, "username or password is wrong")
 		return

@@ -84,6 +84,8 @@ export function apps(root, app) {
             onclick: e => busy(e.currentTarget, () => deployNow(a, null, load)) }, "Deploy"),
           h("button", { class: "ghost sm", type: "button", onclick: () => showApp(a.id, app, load) }, "Open"),
           h("button", { class: "ghost sm", type: "button", onclick: () => editApp(a, app, load) }, "Edit"),
+          h("button", { class: "ghost sm", type: "button", "aria-label": `Duplicate ${a.name}`,
+            onclick: () => editApp(a, app, c => { load(); showApp(c.id, app, load); }, true) }, "Duplicate"),
           h("button", { class: "ghost sm danger", type: "button", onclick: e => busy(e.currentTarget, () => removeApp(a, load)) }, "Delete"))));
     });
     body.replaceChildren(h("div", { class: "card table-wrap" }, h("table", {},
@@ -125,16 +127,53 @@ async function removeApp(a, done) {
 
 function showApp(id, app, refresh) {
   const statusBox = h("div", { class: "stack" }, h("div", { class: "muted" }, "Loading…"));
+  const commitsBox = h("div", { class: "stack" });
   const setupBox = h("div", { class: "stack" });
   const d = drawer("App");
-  d.body.append(statusBox, setupBox);
+  d.body.append(statusBox, commitsBox, setupBox);
   let a = null, built = false;
+  let commits = null, commitsErr = "", commitsHead; // commitsHead: the branch tip they were read at
 
   async function load() {
     a = await api.get(`/api/apps/${encodeURIComponent(id)}`);
     d.head.textContent = a.name;
     renderStatus();
+    if (a.head !== commitsHead) { commitsHead = a.head; loadCommits(); }
+    else renderCommits();
     if (!built) { built = true; renderSetup(); }
+  }
+
+  async function loadCommits() {
+    if (!commits) renderCommits();
+    try {
+      const r = await api.get(`/api/apps/${encodeURIComponent(id)}/commits`);
+      commits = r.commits; commitsErr = r.error || "";
+    } catch (e) { commitsErr = e.message; }
+    renderCommits();
+  }
+
+  // renderCommits lists the branch's newest commits and the servers running each.
+  function renderCommits() {
+    const head = h("div", { class: "card-head" }, h("h2", {}, "Latest commits"), h("span", { class: "sub" }, `on ${a.branch}`));
+    if (!commits) { commitsBox.replaceChildren(head, h("p", { class: "muted" }, "Reading the repository…")); return; }
+    if (!commits.length) {
+      commitsBox.replaceChildren(head, h("div", { class: "callout warning" }, h("p", {}, commitsErr || "The branch has no commits yet.")));
+      return;
+    }
+    const rows = commits.map(c => {
+      const on = a.targets.filter(t => t.deployed === c.id);
+      return h("tr", {},
+        h("td", { class: "mono", title: c.id }, short(c.id)),
+        h("td", {}, h("div", { class: "cell-main" }, c.subject || "(no message)"),
+          h("div", { class: "cell-sub" }, [c.author, c.when ? ago(c.when) : ""].filter(Boolean).join(" · ")),
+          on.length ? h("div", { class: "row" }, on.map(t => h("span", { class: "chip", title: `Running on ${t.name}` }, t.name))) : null),
+        h("td", {}, h("div", { class: "actions" }, a.targets.length
+          ? h("button", { class: "ghost sm", type: "button", "aria-label": `Deploy ${short(c.id)} to all servers`,
+            onclick: e => busy(e.currentTarget, () => deployNow(a, null, load, c.id)) }, "Deploy") : null)));
+    });
+    commitsBox.replaceChildren(head,
+      h("div", { class: "table-wrap" }, h("table", {}, h("tbody", {}, rows))),
+      commitsErr ? h("p", { class: "error-text" }, commitsErr) : null);
   }
 
   function renderStatus() {
@@ -172,7 +211,8 @@ function showApp(id, app, refresh) {
   function renderSetup() {
     const parts = [h("div", { class: "card-head" }, h("h2", {}, "Setup"), h("span", { class: "spacer" }),
       h("button", { class: "sm", type: "button", onclick: e => busy(e.currentTarget, testAccess) }, "Test access"),
-      h("button", { class: "sm", type: "button", onclick: () => { d.close(); editApp(a, app, refresh); } }, icon("edit"), "Edit"))];
+      h("button", { class: "sm", type: "button", onclick: () => { d.close(); editApp(a, app, refresh); } }, icon("edit"), "Edit"),
+      h("button", { class: "sm", type: "button", onclick: () => { d.close(); editApp(a, app, c => { refresh?.(); showApp(c.id, app, refresh); }, true); } }, icon("copy"), "Duplicate"))];
     if (a.auth === "key") {
       const pre = h("pre", { class: "out cmd", tabindex: "0", "aria-label": "Deploy key" }, a.keyPub);
       parts.push(h("fieldset", {}, h("legend", {}, "1. Deploy key"),
@@ -390,9 +430,10 @@ function parseEnv(text) {
   return out;
 }
 
-function editApp(a, app, done) {
-  const isNew = !a;
-  const name = h("input", { type: "text", required: true, maxlength: "64", value: a?.name || "", placeholder: "shop" });
+// editApp adds an app (a is null), changes a, or with copy adds a new app filled in from a.
+function editApp(a, app, done, copy = false) {
+  const isNew = !a || copy;
+  const name = h("input", { type: "text", required: true, maxlength: "64", value: copy ? `${a.name} copy`.slice(0, 64) : a?.name || "", placeholder: "shop" });
   const repo = h("input", { type: "text", required: true, value: a?.repo || "", placeholder: "git@github.com:owner/repo.git", spellcheck: "false" });
   const branch = h("input", { type: "text", required: true, value: a?.branch || "master", spellcheck: "false" });
   const authSel = h("select", {}, [["key", "Deploy key (SSH URL)"], ["token", "Access token (HTTPS URL)"], ["none", "Public repository"]]
@@ -401,7 +442,7 @@ function editApp(a, app, done) {
   const token = h("input", { type: "password", autocomplete: "off", spellcheck: "false",
     placeholder: a?.hasToken ? "Saved. Paste to replace" : "github_pat_… or glpat-…" });
   const tokenField = field("Access token", token, "read access to the repository is enough");
-  const dir = h("input", { type: "text", required: true, value: a?.dir || "/opt/apps/", spellcheck: "false" });
+  const dir = h("input", { type: "text", required: true, value: copy ? "/opt/apps/" + slug(name.value) : a?.dir || "/opt/apps/", spellcheck: "false" });
   let dirTouched = !isNew;
   dir.addEventListener("input", () => { dirTouched = true; });
   name.addEventListener("input", () => { if (!dirTouched) dir.value = "/opt/apps/" + slug(name.value); });
@@ -416,8 +457,8 @@ function editApp(a, app, done) {
   const servers = app.servers.length ? app.servers : [{ id: "local", name: "This server", local: true }];
   const picks = servers.map(s => {
     const t = a?.targets.find(x => x.server === s.id);
-    const on = h("input", { type: "checkbox", checked: isNew ? s.local : !!t });
-    const auto = h("input", { type: "checkbox", checked: isNew ? true : !!t?.auto });
+    const on = h("input", { type: "checkbox", checked: a ? !!t : s.local });
+    const auto = h("input", { type: "checkbox", checked: a ? !!t?.auto : true });
     const label = s.local ? `${s.name} (core)` : s.name;
     const env = envEditor(t?.env || []);
     const count = h("span", {});
@@ -454,7 +495,8 @@ function editApp(a, app, done) {
       field("Repository URL", repo, "SSH for a deploy key, HTTPS for a token or a public repository"),
       h("div", { class: "form-row" }, field("Access", authSel), field("Branch", branch, "deployed, and watched for pushes")),
       tokenField,
-      authSel.value === "key" && isNew ? h("p", { class: "muted small" }, "The gate makes a deploy key for this app. After saving, add it to the repository.") : null,
+      authSel.value === "key" && !a ? h("p", { class: "muted small" }, "The gate makes a deploy key for this app. After saving, add it to the repository.") : null,
+      copy && a.auth === "key" ? h("p", { class: "muted small" }, "With the same repository the copy uses the same deploy key. With another one, the gate makes a new key to add there.") : null,
       !isNew && a.knownHosts ? check("Forget the git server's pinned SSH host key", clearHosts, "Only if that server really changed its key.") : null),
     h("fieldset", {}, h("legend", {}, "On each server"),
       field("Folder", dir, "the checkout, on the server's host"),
@@ -475,7 +517,8 @@ function editApp(a, app, done) {
       h("div", { class: "row" }, check("Also check the branch every", pollOn), pollMin, h("span", {}, "minutes"))),
     err, h("div", { class: "form-actions" }, h("button", { type: "button", onclick: () => dr.close() }, "Cancel"), save));
   pollMin.style.width = "90px";
-  const dr = drawer(isNew ? "Add app" : `Edit ${a.name}`, form);
+  if (copy) form.prepend(h("p", { class: "muted small" }, `A new app with the settings of ${a.name}, its token and secret values included. It gets its own webhook secret and no deploy history. Change what you need, then add it.`));
+  const dr = drawer(copy ? `Duplicate ${a.name}` : isNew ? "Add app" : `Edit ${a.name}`, form);
   name.focus();
 
   form.addEventListener("submit", async e => {
@@ -483,7 +526,7 @@ function editApp(a, app, done) {
     const payload = {
       name: name.value.trim(), repo: repo.value.trim(), branch: branch.value.trim(), auth: authSel.value, token: token.value.trim(),
       dir: dir.value.trim(), command: command.value, envFile: envFile.value, env: env.value(), timeoutMin: Number(timeout.value),
-      poll: pollOn.checked, pollMinutes: Number(pollMin.value), clearKnownHosts: clearHosts.checked,
+      poll: pollOn.checked, pollMinutes: Number(pollMin.value), clearKnownHosts: clearHosts.checked, copyFrom: copy ? a.id : "",
       targets: picks.filter(p => p.on.checked).map(p => ({ server: p.id, auto: p.auto.checked, env: p.env.value() })),
     };
     await busy(save, async () => {

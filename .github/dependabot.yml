@@ -1,0 +1,16 @@
+# Proposes updates for what the build pins: the GitHub Actions (pinned to commits),
+# the Dockerfile's base images (pinned to digests) and the Go modules.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+  - package-ecosystem: gomod
+    directory: /
+    schedule:
+      interval: weekly
