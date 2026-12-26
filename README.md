@@ -331,12 +331,14 @@ sudo mkdir -p /opt/mg-server-gate-agent
 sudo docker run --rm -it \
   -v /var/run/docker.sock:/var/run/docker.sock \
   -v /opt/mg-server-gate-agent:/out \
-  ghcr.io/magdyelsayyad/mg-server-gate-agent setup \
+  ghcr.io/magdyelsayyad/mg-server-gate-agent setup -bundled \
   -token 'sga1.…' \
   -port 7443 \
   -allow '203.0.113.10'
 cd /opt/mg-server-gate-agent && sudo docker compose up -d
 ```
+
+`-bundled` gives the agent its own nginx, `mg-agent-nginx`, on ports 80 and 443. If the command from the core has no `-bundled`, add it right after `setup`. Leave it out only when you want the agent to drive an nginx you already run (see "Use an nginx you already run"). Without it, setup drives whichever container holds port 80 at install time. If that's an app's own nginx, and the app later moves off port 80, nothing serves your domains. See "Agent drives the wrong nginx" below.
 
 **4. Open the port in the cloud firewall or security group for the core's IP only.** If the server will host websites, open 80 and 443 to everyone, as for the core. The agent's allowlist always applies, but a firewall rule is a good second lock.
 
@@ -390,6 +392,28 @@ Within about 15 seconds the server shows as **Online** in the core. If it doesn'
 **If the core's `state/` folder is lost,** it gets a new certificate, and every agent refuses it. Add each server again and give each agent its new token. Back up `/opt/mg-server-gate/state/data/state.json` to avoid that.
 
 **Remove a server:** click **Remove** in the core, then on that server run `cd /opt/mg-server-gate-agent && sudo docker compose down`.
+
+### Agent drives the wrong nginx
+
+Signs: the agent's **Nginx** page in the core names an app's nginx (for example `myapp-nginx`) instead of `mg-agent-nginx`. It says "nginx is not loading the gate's vhosts", **Gate vhosts loaded** is **No**, and domains don't answer even though every app container is up. This happens when the agent was installed without `-bundled` while an app's nginx held port 80.
+
+On the agent server:
+
+```bash
+grep -E 'COMPOSE_PROFILES|GATE_NGINX_CONTAINER' /opt/mg-server-gate-agent/.env
+# wrong: COMPOSE_PROFILES=  (empty)  and  GATE_NGINX_CONTAINER=<app>-nginx
+
+cd /opt/mg-server-gate-agent
+sudo sed -i 's/^COMPOSE_PROFILES=.*/COMPOSE_PROFILES=bundled/; s/^GATE_NGINX_CONTAINER=.*/GATE_NGINX_CONTAINER=mg-agent-nginx/' .env
+ls nginx.conf     # if it's missing, run the install command again with: setup -bundled -force ... (.env is kept)
+sudo docker compose up -d
+sudo docker ps --format '{{.Names}}\t{{.Ports}}' | grep -E 'mg-agent-nginx|mg-server-gate-agent'
+# mg-agent-nginx must show 0.0.0.0:80->80/tcp and 0.0.0.0:443->443/tcp
+```
+
+If `up` says port 80 or 443 is already allocated, the app's nginx still holds it. Move the app to another port, or bind it to `127.0.0.1`, then run `up` again. To find the owner, run `sudo ss -ltnp 'sport = :80'`.
+
+Then, in the core with that server selected, open the **Nginx** page. It should name `mg-agent-nginx`, and **Gate vhosts loaded** should say **Yes**. Open each domain under **Domains** and press **Save**. Saving connects `mg-agent-nginx` to the target container's network and issues the certificate. Don't mount the gate's folders into the app's nginx: once it's off 80/443, it can't serve your domains or get certificates.
 
 ## Deploy apps from git
 
