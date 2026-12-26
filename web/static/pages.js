@@ -110,8 +110,6 @@ export function containers(root) {
   const countEl = h("span", { class: "sub" });
   const search = h("input", { type: "search", placeholder: "Filter by name or image", "aria-label": "Filter containers", oninput: e => { q = e.target.value.toLowerCase(); render(); } });
   search.style.width = "240px";
-  const dfBox = h("div", { class: "muted" }, "Docker's own disk use: images, volumes and build cache.");
-  const dfBtn = h("button", { type: "button", onclick: e => busy(e.currentTarget, loadDF) }, "Check disk usage");
 
   root.append(h("div", { class: "page" },
     pageHead("Containers", null, search, segmented([["all", "All"], ["running", "Running"], ["stopped", "Stopped"]], filter, v => { filter = v; render(); })),
@@ -120,7 +118,7 @@ export function containers(root) {
       h("thead", {}, h("tr", {}, h("th", {}, "Container"), h("th", {}, "State"), h("th", { class: "num" }, "CPU"),
         h("th", { class: "num" }, "Memory"), h("th", {}, "Ports"), h("th", {}, "Domains"), h("th", {}, h("span", { hidden: true }, "Actions")))),
       body)),
-    h("div", { class: "card" }, h("div", { class: "card-head" }, h("h2", {}, "Docker disk"), h("span", { class: "spacer" }), dfBtn), dfBox)));
+    h("div", { class: "card row" }, h("span", { class: "muted" }, "Disk used by each container, image and volume, and cleaning up what nothing uses:"), h("a", { href: href("storage") }, "Storage"))));
 
   async function load() {
     list = await node.get("/containers");
@@ -184,24 +182,6 @@ export function containers(root) {
     if (!await confirmDialog({ title: `Remove ${c.name}?`, body: "The container is deleted. Its volumes and image are kept. If it belongs to a compose project, `docker compose up` recreates it.", confirm: "Remove", danger: true })) return;
     try { await node.del(`/containers/${encodeURIComponent(c.id)}`); toast(`${c.name} removed`); } catch (e) { fail(e); }
     load();
-  }
-
-  async function loadDF() {
-    try {
-      const d = await node.get("/docker/df");
-      const prune = (what, label) => h("button", { class: "sm", type: "button", onclick: async e => {
-        if (!await confirmDialog({ title: `Clean up ${label}?`, body: what === "images" ? "Removes untagged image layers left over from rebuilds. Tagged images and anything in use are kept." : "Removes build cache not used by a running build. The next build may be slower.", confirm: "Clean up" })) return;
-        await busy(e.currentTarget, async () => {
-          try { const r = await node.post("/docker/prune", { what }); toast(`Freed ${bytes(r.reclaimed)}`); loadDF(); } catch (err) { fail(err); }
-        });
-      } }, "Clean up");
-      dfBox.className = "";
-      dfBox.replaceChildren(h("div", { class: "table-wrap" }, h("table", {}, h("tbody", {},
-        h("tr", {}, h("td", {}, "Images", h("div", { class: "cell-sub" }, `${d.imageCount} images, ${bytes(d.imagesUnused)} not used by any container`)), h("td", { class: "num" }, bytes(d.images)), h("td", { class: "actions" }, prune("images", "dangling images"))),
-        h("tr", {}, h("td", {}, "Build cache", h("div", { class: "cell-sub" }, `${bytes(d.buildCacheFree)} reclaimable`)), h("td", { class: "num" }, bytes(d.buildCache)), h("td", { class: "actions" }, prune("buildcache", "build cache"))),
-        h("tr", {}, h("td", {}, "Volumes", h("div", { class: "cell-sub" }, `${d.volumeCount} volumes (never cleaned from here)`)), h("td", { class: "num" }, bytes(d.volumes)), h("td", {})),
-        h("tr", {}, h("td", {}, "Container layers"), h("td", { class: "num" }, bytes(d.containersRW)), h("td", {}))))));
-    } catch (e) { fail(e); }
   }
 
   return poll(load, 15000);

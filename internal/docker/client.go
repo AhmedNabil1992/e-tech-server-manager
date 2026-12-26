@@ -153,6 +153,7 @@ type ContainerJSON struct {
 	Image        string `json:"Image"` // the image ID it was created from
 	Created      string `json:"Created"`
 	RestartCount int    `json:"RestartCount"`
+	LogPath      string `json:"LogPath"` // the json-file log on the host; "" for other drivers
 	State        struct {
 		Status     string `json:"Status"`
 		Running    bool   `json:"Running"`
@@ -369,30 +370,91 @@ func (c *Client) PruneBuildCache(ctx context.Context) (uint64, error) {
 	return out.SpaceReclaimed, err
 }
 
+// DiskUsage is the daemon's /system/df answer. Sizes Docker could not work out are -1.
 type DiskUsage struct {
-	LayersSize int64 `json:"LayersSize"`
-	Images     []struct {
-		Size       int64 `json:"Size"`
-		Containers int64 `json:"Containers"`
-	} `json:"Images"`
-	Containers []struct {
-		SizeRw int64 `json:"SizeRw"`
-	} `json:"Containers"`
-	Volumes []struct {
-		Name      string `json:"Name"`
-		UsageData struct {
-			Size int64 `json:"Size"`
-		} `json:"UsageData"`
-	} `json:"Volumes"`
-	BuildCache []struct {
-		Size  int64 `json:"Size"`
-		InUse bool  `json:"InUse"`
-	} `json:"BuildCache"`
+	LayersSize int64          `json:"LayersSize"`
+	Images     []DFImage      `json:"Images"`
+	Containers []DFContainer  `json:"Containers"`
+	Volumes    []DFVolume     `json:"Volumes"`
+	BuildCache []DFBuildCache `json:"BuildCache"`
+}
+
+type DFImage struct {
+	ID         string   `json:"Id"`
+	RepoTags   []string `json:"RepoTags"`
+	Size       int64    `json:"Size"`
+	SharedSize int64    `json:"SharedSize"`
+	Containers int64    `json:"Containers"`
+	Created    int64    `json:"Created"`
+}
+
+type DFMount struct {
+	Type   string `json:"Type"`
+	Name   string `json:"Name"`
+	Source string `json:"Source"`
+}
+
+type DFContainer struct {
+	ID         string            `json:"Id"`
+	Names      []string          `json:"Names"`
+	Image      string            `json:"Image"`
+	ImageID    string            `json:"ImageID"`
+	State      string            `json:"State"`
+	SizeRw     int64             `json:"SizeRw"`
+	SizeRootFs int64             `json:"SizeRootFs"`
+	Labels     map[string]string `json:"Labels"`
+	Mounts     []DFMount         `json:"Mounts"`
+}
+
+func (c DFContainer) Name() string {
+	if len(c.Names) == 0 {
+		return c.ID[:min(12, len(c.ID))]
+	}
+	return strings.TrimPrefix(c.Names[0], "/")
+}
+
+type DFVolume struct {
+	Name      string            `json:"Name"`
+	Driver    string            `json:"Driver"`
+	CreatedAt string            `json:"CreatedAt"`
+	Labels    map[string]string `json:"Labels"`
+	UsageData struct {
+		Size     int64 `json:"Size"`
+		RefCount int64 `json:"RefCount"`
+	} `json:"UsageData"`
+}
+
+type DFBuildCache struct {
+	Size  int64 `json:"Size"`
+	InUse bool  `json:"InUse"`
 }
 
 func (c *Client) DiskUsage(ctx context.Context) (*DiskUsage, error) {
 	var out DiskUsage
 	return &out, c.do(ctx, http.MethodGet, "/system/df", nil, &out)
+}
+
+// PruneUnusedImages removes every image no container (running or stopped) uses,
+// tagged ones too, like `docker image prune -a`.
+func (c *Client) PruneUnusedImages(ctx context.Context) (uint64, error) {
+	var out PruneResult
+	f := url.QueryEscape(`{"dangling":["false"]}`)
+	err := c.do(ctx, http.MethodPost, "/images/prune?filters="+f, nil, &out)
+	return out.SpaceReclaimed, err
+}
+
+// RemoveVolume deletes one volume. Docker refuses while any container, stopped ones
+// included, still uses it.
+func (c *Client) RemoveVolume(ctx context.Context, name string) error {
+	return c.do(ctx, http.MethodDelete, "/volumes/"+url.PathEscape(name), nil, nil)
+}
+
+// RootDir is where the daemon keeps its data, /var/lib/docker unless set otherwise.
+func (c *Client) RootDir(ctx context.Context) (string, error) {
+	var out struct {
+		DockerRootDir string `json:"DockerRootDir"`
+	}
+	return out.DockerRootDir, c.do(ctx, http.MethodGet, "/info", nil, &out)
 }
 
 type Version struct {

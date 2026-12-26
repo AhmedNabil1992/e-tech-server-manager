@@ -78,6 +78,9 @@ func (s *Node) Handler() http.Handler {
 	m.HandleFunc("GET /containers/{id}/logs", s.getLogs)
 	m.HandleFunc("GET /docker/df", s.getDiskUsage)
 	m.HandleFunc("POST /docker/prune", s.postPrune)
+	m.HandleFunc("GET /docker/storage", s.getStorage)
+	m.HandleFunc("POST /docker/cleanup", s.postCleanup)
+	m.HandleFunc("GET /disk/folders", s.getFolders)
 	m.HandleFunc("GET /targets", s.getTargets)
 
 	// domains
