@@ -252,6 +252,45 @@ and open http://localhost:7070. Sign in with `GATE_ADMIN_USER` and `GATE_ADMIN_P
 
 If `docker compose up` reports that port 80 or 443 is already allocated, something else is listening there. Find it with `sudo ss -ltnp 'sport = :80'`, stop it (for example `sudo systemctl disable --now nginx`), then run `docker compose up -d` again.
 
+## Use an nginx you already run
+
+If an nginx container already serves ports 80 and 443, the gate can drive it instead of starting its own. `setup` picks it up on its own when it finds a container on port 80. You can also name it with `-nginx <container>`. In both cases `.env` gets `GATE_NGINX_CONTAINER=<container>`, and the bundled nginx is left out.
+
+The gate never edits your nginx.conf, so nginx has to load the gate's folder. You do this once. Until it's done, domains you add in the gate won't work, and the gate's Nginx page shows "nginx is not loading the gate's vhosts" with the steps below, filled in with this server's own folders and container names, ready to copy.
+
+**1. Mount the gate's folders into your nginx container, read-only.** In that container's compose file:
+
+```yaml
+    volumes:
+      - /opt/mg-server-gate/state/vhosts:/etc/nginx/gate.d:ro
+      - /opt/mg-server-gate/state/certs:/etc/nginx/gate-certs:ro
+```
+
+The container paths must stay exactly as shown, because the gate's vhosts refer to them. If you installed the gate somewhere else, change only the left side. On an agent server, the folder is `/opt/mg-server-gate-agent`.
+
+**2. Include the folder inside the `http { }` block** of your nginx.conf:
+
+```nginx
+http {
+    # ... your existing settings and server blocks ...
+    include /etc/nginx/gate.d/*.conf;
+}
+```
+
+**3. Recreate the container and test it.** A reload is not enough, because new mounts only take effect when the container is recreated:
+
+```bash
+sudo docker compose up -d --force-recreate <nginx service>
+sudo docker exec <nginx container> nginx -t
+```
+
+**4. Check the gate.** You don't need to restart the gate. Within about 15 seconds it notices the new nginx container, reconnects it, and writes its vhosts. On the Nginx page, press **Check again**: **Gate vhosts loaded** should say **Yes**. If it doesn't:
+
+- Make sure `GATE_NGINX_CONTAINER` in the gate's `.env` matches the container's name. If you changed it, run `sudo docker compose up -d` in the gate's folder.
+- Press **Test** on the Nginx page and read nginx's error. The usual causes are a mistyped mount path, or an `include` placed outside `http { }`.
+
+You don't add networks to your nginx's compose file. On start, the gate joins nginx to its own network so that Let's Encrypt challenges reach it, and it connects nginx to each target container's network when you add a domain. Those connections aren't in your compose file, so recreating nginx loses them. The gate checks nginx's container every 15 seconds and makes them again when it sees a new one. Any server blocks you already have stay as they are. Don't serve the same domain from both: when you add a domain, the gate warns you if one of your own configs already serves it.
+
 ## Give the gate its own address
 
 Once you can sign in (through the SSH tunnel or the direct port):
@@ -400,6 +439,20 @@ push ─► webhook /hooks/<app> ─┐
 - **History** shows each server's last 10 deploys of the app, with their logs. **Deploy again** on an older commit is a rollback.
 - Failed deploys, automatic deploys, and the first success after a failure are sent through the alert webhook and email (Alerts page).
 - Deleting an app stops deploying it and clears its history. Its containers and folder stay on the servers.
+
+## Backup and restore
+
+**Settings → Backup and restore → Download backup** saves one JSON file with everything the gate is set up with: the servers and their tokens, the core's certificate that the agents trust, apps with their deploy keys and tokens, the domains of every server (read from each agent), alerts and the allowlist. The file holds secrets: keep it somewhere safe. A server that can't be reached is left out of the file, and the page says which.
+
+**Restore from file** replaces all of that with the file's contents:
+
+1. The core's own domains go first. If nginx refuses them, nothing is changed.
+2. Then the servers, apps, alerts and allowlist. A file whose allowlist doesn't include your IP is refused, so a restore can't lock you out.
+3. Then each linked agent gets its domains back. The page lists every server with the result.
+
+Not in the file: the sign-in (it always comes from `.env`), certificates (issued again from Let's Encrypt after the restore), the Let's Encrypt account, and metrics history. A domain whose container doesn't exist yet on its server is restored switched off. Turn it on once the app is deployed. Deploys that were running when the backup was made are marked as interrupted.
+
+To move the gate to a new machine, install it there, restore the file, and point the agents' firewalls (`-allow`) at the new core's IP. The agents keep trusting it because the backup carries the old core's certificate.
 
 ## Moving from "Server Gate" to "MG Server Gate"
 

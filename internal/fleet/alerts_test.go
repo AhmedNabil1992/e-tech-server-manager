@@ -48,6 +48,31 @@ func (s *sent) wait(t *testing.T, n int) []string {
 	return nil
 }
 
+// trackingListener remembers the connections it accepted so a test can cut them.
+type trackingListener struct {
+	net.Listener
+	mu    sync.Mutex
+	conns []net.Conn
+}
+
+func (l *trackingListener) Accept() (net.Conn, error) {
+	c, err := l.Listener.Accept()
+	if err == nil {
+		l.mu.Lock()
+		l.conns = append(l.conns, c)
+		l.mu.Unlock()
+	}
+	return c, err
+}
+
+func (l *trackingListener) closeConns() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, c := range l.conns {
+		c.Close()
+	}
+}
+
 func TestCoreRelaysAgentAlerts(t *testing.T) {
 	dir := t.TempDir()
 	cst, _ := store.Open(filepath.Join(dir, "core.json"))
@@ -70,7 +95,8 @@ func TestCoreRelaysAgentAlerts(t *testing.T) {
 	now := time.Now()
 	core.relay.now = func() time.Time { return now }
 
-	ln, _ := net.Listen("tcp", "127.0.0.1:0")
+	raw, _ := net.Listen("tcp", "127.0.0.1:0")
+	ln := &trackingListener{Listener: raw}
 	a := store.Agent{ID: "srv1", Name: "web-1", Address: "127.0.0.1", Port: ln.Addr().(*net.TCPAddr).Port, Secret: NewSecret()}
 	_ = cst.Update(func(s *store.State) error { s.Servers = append(s.Servers, a); return nil })
 	tok, _ := link.ParseToken(core.Token(a))
@@ -132,9 +158,16 @@ func TestCoreRelaysAgentAlerts(t *testing.T) {
 	}
 
 	// The agent stops answering: an alert once it has been down for ForMinutes.
+	// cancel only starts the agent's shutdown in the background; until it closes the
+	// idle keep-alive connection the core could reuse it and still see the agent
+	// online. Close everything now so the very next poll finds it down.
 	cancel()
 	ln.Close()
+	ln.closeConns()
 	core.pollAll(context.Background())
+	if st := core.Status(a.ID); st.Online {
+		t.Fatalf("agent still online after it stopped: %+v", st)
+	}
 	now = now.Add(time.Minute)
 	core.pollAll(context.Background())
 	time.Sleep(50 * time.Millisecond)

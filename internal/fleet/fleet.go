@@ -86,12 +86,33 @@ func New(st *store.Store, version string) (*Manager, error) {
 		status: map[string]Status{}, kick: make(chan struct{}, 1), relay: newRelay()}, nil
 }
 
-func (m *Manager) CoreFP() string { return m.coreFP }
+func (m *Manager) CoreFP() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.coreFP
+}
+
+// SetCert switches to another client certificate (a restored backup brings the old
+// core's, which its agents trust) and drops every connection made with the old one.
+func (m *Manager) SetCert(kp store.KeyPair) error {
+	c, fp, err := link.Load(kp)
+	if err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.cert, m.coreFP = c, fp
+	for id, cn := range m.conns {
+		cn.tr.CloseIdleConnections()
+		delete(m.conns, id)
+	}
+	return nil
+}
 
 // Token is the install token for an agent.
 func (m *Manager) Token(a store.Agent) string {
 	sec, _ := base64.RawURLEncoding.DecodeString(a.Secret)
-	return link.Token{Secret: sec, CoreFP: m.coreFP}.String()
+	return link.Token{Secret: sec, CoreFP: m.CoreFP()}.String()
 }
 
 // NewSecret returns a fresh pairing secret, encoded for the store.

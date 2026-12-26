@@ -522,11 +522,7 @@ export function nginx(root) {
     status.replaceChildren(...[
       h("div", { class: "row" }, s.running ? badge("good", "Running") : badge("critical", s.state || "Not found"), h("span", { class: "cell-main" }, s.container), s.version ? h("span", { class: "muted" }, s.version) : null),
       s.error ? h("div", { class: "callout critical" }, h("p", {}, s.error)) : null,
-      s.running && !s.included ? h("div", { class: "callout warning" },
-        h("h3", {}, "nginx is not loading the gate's vhosts"),
-        h("p", {}, "Domains added here will not work until nginx includes the gate's folder. In the nginx container, mount the gate's vhost and certificate folders and add this line inside the http { } block of nginx.conf:"),
-        h("pre", { class: "out" }, "include /etc/nginx/gate.d/*.conf;"),
-        h("p", {}, "The README has the full steps for an existing nginx.")) : null,
+      s.running && !s.included ? nginxSetupSteps(s, e => busy(e.currentTarget, () => load().catch(fail))) : null,
       h("div", { class: "table-wrap" }, h("table", {}, h("tbody", {},
         kv("Image", s.image || "–"),
         kv("Started", s.startedAt ? `${new Date(s.startedAt).toLocaleString()} (${ago(s.startedAt)})` : "–"),
@@ -535,6 +531,59 @@ export function nginx(root) {
         kv("Gate vhosts loaded", s.included ? "Yes" : "No"))))].filter(Boolean));
   }
   load().catch(fail);
+}
+
+function copyButton(getText, label = "Copy") {
+  const b = h("button", { class: "sm", type: "button" }, icon("copy"), label);
+  b.addEventListener("click", async () => {
+    try { await navigator.clipboard.writeText(getText()); toast("Copied"); }
+    catch { toast("Your browser blocked copying: select the text and copy it by hand", "error"); }
+  });
+  return b;
+}
+
+// codeBlock is a snippet with its own copy button.
+function codeBlock(text) {
+  return h("div", { class: "code-block" }, h("pre", { class: "out" }, text), copyButton(() => text));
+}
+
+// nginxSetupSteps walks through making an nginx the gate doesn't own load the gate's
+// folder, filled in with this server's own folders and container names.
+function nginxSetupSteps(s, recheck) {
+  const vhosts = s.hostVhostDir || "<the gate's folder>/state/vhosts";
+  const certs = s.hostCertDir || "<the gate's folder>/state/certs";
+  const gate = s.gate || "<the gate's container>";
+  const compose = s.composeDir && s.composeService;
+  const include = `include ${s.nginxVhostDir}/*.conf;`;
+  const step = (title, ...body) => h("li", {}, h("strong", {}, title), ...body);
+
+  return h("div", { class: "callout warning nginx-setup" },
+    h("h3", {}, "nginx is not loading the gate's vhosts"),
+    h("p", {}, `The gate drives the nginx container "${s.container}", but that nginx doesn't read the gate's folder yet. Domains you add here won't work, and certificates can't be issued, until you do these steps once on this server.`),
+    h("ol", { class: "steps" },
+      step("Mount the gate's folders into nginx, read-only.",
+        h("p", {}, compose
+          ? ["Add these lines under ", h("code", {}, "volumes:"), ` of the "${s.composeService}" service in `, h("code", {}, `${s.composeDir}/docker-compose.yml`), ":"]
+          : `Add these two mounts to the "${s.container}" container:`),
+        codeBlock(compose
+          ? `      - ${vhosts}:${s.nginxVhostDir}:ro\n      - ${certs}:${s.nginxCertDir}:ro`
+          : `-v ${vhosts}:${s.nginxVhostDir}:ro \\\n-v ${certs}:${s.nginxCertDir}:ro`),
+        h("p", { class: "muted small" }, "Keep the right-hand paths exactly as they are: the gate's vhosts refer to them.")),
+      step("Include the gate's folder in nginx.conf.",
+        h("p", {}, s.hostConfFile
+          ? ["Open ", h("code", {}, s.hostConfFile), " on this server and add this line inside the ", h("code", {}, "http { }"), " block, next to your other includes:"]
+          : ["Add this line inside the ", h("code", {}, "http { }"), ` block of the nginx.conf that "${s.container}" uses (`, h("code", {}, "/etc/nginx/nginx.conf"), " inside the container):"]),
+        codeBlock(include)),
+      step("Recreate nginx and test it.",
+        h("p", {}, "New mounts only take effect when the container is recreated, so a reload isn't enough. Run on this server:"),
+        codeBlock(compose
+          ? `cd ${s.composeDir} && sudo docker compose up -d --force-recreate ${s.composeService}\nsudo docker exec ${s.container} nginx -t`
+          : `# remove "${s.container}" and start it again with the same options plus the two -v lines above, then:\nsudo docker exec ${s.container} nginx -t`)),
+      step("Check it here.",
+        h("p", {}, "Within about 15 seconds the gate notices the new nginx container, reconnects it to the gate and to your app containers, and writes its vhosts. Then press Check again: this warning goes away and \"Gate vhosts loaded\" says Yes."),
+        h("div", { class: "row" }, h("button", { type: "button", onclick: recheck }, "Check again")),
+        h("p", { class: "muted small" }, "Still here? Press Test at the top of the page and read nginx's error. The usual causes are a mistyped path or an include outside http { }."),
+        h("p", { class: "muted small" }, ["Is \"", s.container, "\" the wrong container? Set ", h("code", {}, "GATE_NGINX_CONTAINER"), ` in the gate's .env, then run `, h("code", {}, "sudo docker compose up -d"), ` in the gate's folder (container "${gate}").`]))));
 }
 
 // ---- Alerts -----------------------------------------------------------------------------
@@ -619,12 +668,83 @@ export function alerts(root, app) {
 
 // ---- Settings -----------------------------------------------------------------------------
 
+// Backup and restore: one JSON file with the servers, apps, domains of every server,
+// alerts and allowlist.
+function backupForm() {
+  const dlBtn = h("button", { class: "primary", type: "button" }, icon("download"), "Download backup");
+  const dlNote = h("div", { class: "small", role: "status" });
+  dlBtn.onclick = () => busy(dlBtn, async () => {
+    dlNote.replaceChildren();
+    try {
+      const res = await api.stream("/api/backup");
+      const blob = await res.blob();
+      const name = (res.headers.get("Content-Disposition") || "").match(/filename="([^"]+)"/)?.[1] || "mg-server-gate-backup.json";
+      const url = URL.createObjectURL(blob);
+      const a = h("a", { href: url, download: name });
+      document.body.append(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+      const missing = Object.values(JSON.parse(await blob.text()).missing || {});
+      if (missing.length) {
+        dlNote.replaceChildren(h("div", { class: "callout warning" },
+          h("p", {}, "Saved, but the domains of these servers are not in it because they could not be reached:"),
+          missing.map(m => h("p", { class: "small" }, m))));
+      } else toast("Backup downloaded");
+    } catch (ex) { fail(ex); }
+  });
+
+  const file = h("input", { type: "file", accept: ".json,application/json" });
+  const upBtn = h("button", { class: "danger solid", type: "button" }, "Restore from file");
+  const err = h("div", { class: "error-text", role: "alert" });
+  const out = h("div", { role: "status" });
+  upBtn.onclick = () => busy(upBtn, async () => {
+    err.textContent = ""; out.replaceChildren();
+    const f = file.files[0];
+    if (!f) { err.textContent = "Choose a backup file first."; return; }
+    let data;
+    try { data = JSON.parse(await f.text()); } catch { err.textContent = "This file is not valid JSON."; return; }
+    if (data?.kind !== "mg-server-gate-backup") { err.textContent = "This file is not an MG Server Gate backup."; return; }
+    const core = data.core || {};
+    const domains = Object.values(data.servers || {}).reduce((n, s) => n + (s.domains?.length || 0), 0);
+    const made = data.created ? new Date(data.created).toLocaleString() : "an unknown date";
+    const ok = await confirmDialog({
+      title: "Restore this backup?",
+      body: `Made ${made}: ${(core.servers || []).length} servers, ${(core.apps || []).length} apps, ${domains} domains. ` +
+        "It replaces the servers, apps, domains, alerts and allowlist that are set up now. Anything added since the backup is removed.",
+      confirm: "Restore", danger: true,
+    });
+    if (!ok) return;
+    try {
+      const r = await api.post("/api/restore", data);
+      const bad = r.servers.filter(s => !s.ok);
+      out.replaceChildren(h("div", { class: "callout" + (bad.length ? " warning" : "") },
+        h("p", {}, h("strong", {}, bad.length ? "Restored, with problems on some servers" : "Restored"), ` · ${r.apps} apps`),
+        r.servers.map(s => h("p", { class: "small" }, badge(s.ok ? "good" : "critical", s.name), " ",
+          s.ok ? `${s.domains} domain${s.domains === 1 ? "" : "s"}` : s.error,
+          s.disabled?.length ? ` · switched off until their container exists: ${s.disabled.join(", ")}` : ""))));
+      file.value = "";
+      toast("Backup restored");
+    } catch (ex) {
+      err.textContent = ex.message + (ex.body?.output ? ": " + ex.body.output.split("\n")[0] : "");
+    }
+  });
+
+  return h("div", { class: "form" },
+    h("h2", {}, "Backup and restore"),
+    h("p", { class: "muted" }, "One file with everything the gate is set up with: servers and their tokens, apps and their deploy keys, the domains of every server, alerts and the allowlist. Certificates are issued again after a restore, and the sign-in stays the one in .env."),
+    h("div", { class: "callout warning" }, h("p", { class: "small" }, "The file holds secrets (deploy keys, git tokens, SMTP password, the core's certificate). Keep it somewhere safe.")),
+    h("div", { class: "row" }, dlBtn), dlNote,
+    h("h3", {}, "Restore"),
+    field("Backup file", file, ".json made by Download backup"),
+    err, out, h("div", { class: "form-actions" }, upBtn));
+}
+
 export function settings(root, app) {
   const ipBox = h("div", { class: "form" }, h("div", { class: "muted" }, "Loading…"));
   root.append(h("div", { class: "page" }, pageHead("Settings", app.user),
     h("div", { class: "card" }, h("div", { class: "form" }, h("h2", {}, "Password"),
       h("p", { class: "muted" }, "The admin password comes from GATE_ADMIN_PASSWORD in the gate's .env file. To change it, edit .env on the server and run: docker compose up -d"))),
-    h("div", { class: "card" }, ipBox)));
+    h("div", { class: "card" }, ipBox),
+    h("div", { class: "card" }, backupForm())));
 
   (async () => {
     const s = await api.get("/api/security");

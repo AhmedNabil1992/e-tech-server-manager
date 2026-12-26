@@ -251,6 +251,12 @@ tr:last-child td { border-bottom: 0; }
 .callout.warning { --tone: var(--warning); }
 .callout.critical { --tone: var(--critical); }
 .callout p { margin: 4px 0; }
+.callout ol.steps { margin: 10px 0 2px; padding-left: 22px; display: grid; gap: 14px; }
+.callout ol.steps li > p:first-of-type { margin-top: 2px; }
+.callout ol.steps li > :not(:first-child) { margin-top: 6px; }
+.code-block { position: relative; }
+.code-block pre.out { padding-right: 84px; }
+.code-block > button { position: absolute; top: 6px; right: 6px; }
 pre.out {
   margin: 0; padding: 12px; border-radius: 6px; background: var(--code-bg); border: 1px solid var(--border);
   overflow: auto; max-height: 520px; white-space: pre-wrap; word-break: break-word; line-height: 1.5;

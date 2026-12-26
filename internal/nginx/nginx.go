@@ -48,19 +48,21 @@ func (m *Manager) GateUpstream() string {
 }
 
 // Init works out how nginx reaches the gate (for ACME challenges and the panel's own
-// domain) and connects nginx to the gate's network when they share none.
-func (m *Manager) Init(ctx context.Context) error {
+// domain) and connects nginx to the gate's network when they share none. It returns
+// the ID of the nginx container it linked: network links made here belong to that
+// container and are lost when it is recreated.
+func (m *Manager) Init(ctx context.Context) (string, error) {
 	ng, err := m.nginx(ctx)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if m.cfg.GateUpstream != "" {
-		return nil
+		return ng.ID, nil
 	}
 	host, _ := os.Hostname()
 	self, err := m.dc.Inspect(ctx, host)
 	if err != nil {
-		return fmt.Errorf("find the gate's own container (hostname %q): %w; set GATE_UPSTREAM", host, err)
+		return "", fmt.Errorf("find the gate's own container (hostname %q): %w; set GATE_UPSTREAM", host, err)
 	}
 	_, port, err := net.SplitHostPort(m.cfg.Listen)
 	if err != nil {
@@ -68,12 +70,22 @@ func (m *Manager) Init(ctx context.Context) error {
 	}
 	addr, err := m.reach(ctx, ng, self)
 	if err != nil {
-		return err
+		return "", err
 	}
 	m.upMu.Lock()
 	m.upstream = net.JoinHostPort(addr, port)
 	m.upMu.Unlock()
-	return nil
+	return ng.ID, nil
+}
+
+// ContainerID returns the ID of the running nginx container, or an error when it is
+// missing or stopped.
+func (m *Manager) ContainerID(ctx context.Context) (string, error) {
+	ng, err := m.nginx(ctx)
+	if err != nil {
+		return "", err
+	}
+	return ng.ID, nil
 }
 
 func (m *Manager) nginx(ctx context.Context) (*docker.ContainerJSON, error) {
@@ -339,16 +351,60 @@ type Status struct {
 	VhostDir  string `json:"vhostDir"`
 	Upstream  string `json:"gateUpstream"`
 	Error     string `json:"error,omitempty"`
+
+	// For the setup steps the panel shows while nginx doesn't load the gate's folder:
+	// the gate's own container, its vhost and certificate folders as the host sees
+	// them ("" when unknown), and where nginx must see each one.
+	Gate          string `json:"gate"`
+	HostVhostDir  string `json:"hostVhostDir"`
+	HostCertDir   string `json:"hostCertDir"`
+	NginxVhostDir string `json:"nginxVhostDir"`
+	NginxCertDir  string `json:"nginxCertDir"`
+	// Where nginx came from, when Docker Compose started it, and the host file its
+	// nginx.conf is mounted from (all "" when unknown).
+	ComposeDir     string `json:"composeDir"`
+	ComposeService string `json:"composeService"`
+	HostConfFile   string `json:"hostConfFile"`
 }
 
+// nginxVhostDir is where nginx must see the gate's vhost folder: the include line
+// and deploy/nginx.conf use this path.
+const nginxVhostDir = "/etc/nginx/gate.d"
+
 func (m *Manager) Status(ctx context.Context) Status {
-	s := Status{Container: m.cfg.NginxContainer, VhostDir: m.cfg.VhostDir, Upstream: m.GateUpstream()}
+	s := Status{Container: m.cfg.NginxContainer, VhostDir: m.cfg.VhostDir, Upstream: m.GateUpstream(),
+		NginxVhostDir: nginxVhostDir, NginxCertDir: m.cfg.NginxCertDir}
+	if host, err := os.Hostname(); err == nil {
+		if self, err := m.dc.Inspect(ctx, host); err == nil {
+			s.Gate = strings.TrimPrefix(self.Name, "/")
+			for _, mt := range self.Mounts {
+				switch filepath.Clean(mt.Destination) {
+				case filepath.Clean(m.cfg.VhostDir):
+					s.HostVhostDir = mt.Source
+				case filepath.Clean(m.cfg.CertDir):
+					s.HostCertDir = mt.Source
+				}
+			}
+		}
+	}
 	ng, err := m.dc.Inspect(ctx, m.cfg.NginxContainer)
 	if err != nil {
 		s.Error = err.Error()
 		return s
 	}
 	s.Running, s.State, s.Image, s.StartedAt = ng.State.Running, ng.State.Status, ng.Config.Image, ng.State.StartedAt
+	s.ComposeDir = ng.Config.Labels["com.docker.compose.project.working_dir"]
+	s.ComposeService = ng.Config.Labels["com.docker.compose.service"]
+	for _, mt := range ng.Mounts {
+		switch filepath.Clean(mt.Destination) {
+		case "/etc/nginx/nginx.conf":
+			s.HostConfFile = mt.Source
+		case "/etc/nginx":
+			if s.HostConfFile == "" {
+				s.HostConfFile = filepath.Join(mt.Source, "nginx.conf")
+			}
+		}
+	}
 	if !s.Running {
 		return s
 	}

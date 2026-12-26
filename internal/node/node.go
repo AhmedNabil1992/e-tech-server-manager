@@ -88,6 +88,10 @@ func (s *Node) Handler() http.Handler {
 	m.HandleFunc("POST /domains/{id}/probe", s.postProbe)
 	m.HandleFunc("POST /domains/conflicts", s.postConflicts)
 
+	// backup and restore of this server's own settings (see server.getBackup)
+	m.HandleFunc("GET /backup", s.getBackup)
+	m.HandleFunc("PUT /backup", s.putBackup)
+
 	// nginx
 	m.HandleFunc("GET /nginx/status", s.getNginxStatus)
 	m.HandleFunc("POST /nginx/test", s.postNginxTest)
@@ -134,20 +138,44 @@ func FixInterrupted(st *store.Store) error {
 	})
 }
 
-// InitNginx waits for nginx, links it to the gate, and writes the current vhosts.
+// nginxWatchInterval is how often InitNginx checks whether nginx was recreated.
+const nginxWatchInterval = 15 * time.Second
+
+// InitNginx waits for nginx, links it to the gate, and writes the current vhosts. It
+// then keeps watching: when the nginx container is recreated (a new container ID),
+// the networks the gate connected it to are gone, so it links and applies again.
 func InitNginx(ctx context.Context, ng *nginx.Manager, apply func(context.Context) error) {
+	linked := linkNginx(ctx, ng, apply)
+	for linked != "" {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(nginxWatchInterval):
+		}
+		id, err := ng.ContainerID(ctx)
+		if err != nil || id == linked {
+			continue // missing or stopped: check again; a plain restart keeps its networks
+		}
+		log.Printf("nginx: container was recreated, linking it to the gate again")
+		linked = linkNginx(ctx, ng, apply)
+	}
+}
+
+// linkNginx retries until nginx is linked to the gate and the vhosts are applied, and
+// returns the ID of the nginx container it linked ("" when ctx ends first).
+func linkNginx(ctx context.Context, ng *nginx.Manager, apply func(context.Context) error) string {
 	for delay := 2 * time.Second; ; delay = min(delay*2, time.Minute) {
-		err := ng.Init(ctx)
+		id, err := ng.Init(ctx)
 		if err == nil {
 			if err = apply(ctx); err == nil {
 				log.Printf("nginx: ready, gate reachable at %s", ng.GateUpstream())
-				return
+				return id
 			}
 		}
 		log.Printf("nginx: %v (retrying in %s)", err, delay)
 		select {
 		case <-ctx.Done():
-			return
+			return ""
 		case <-time.After(delay):
 		}
 	}
