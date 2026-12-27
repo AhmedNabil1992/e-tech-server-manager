@@ -84,7 +84,12 @@ func (s *Server) getServers(w http.ResponseWriter, r *http.Request, _ store.User
 	if name == "" {
 		name = "This server"
 	}
-	out := []serverView{{ID: fleet.LocalID, Name: name, Local: true, Status: local}}
+	// The core's own address: its first public IP, for the server header.
+	addr := ""
+	if ip := strings.Split(coreAllow(r, s.cfg.HostProc), ",")[0]; ip != corePlaceholder {
+		addr = ip
+	}
+	out := []serverView{{ID: fleet.LocalID, Name: name, Local: true, Address: addr, Status: local}}
 	for _, a := range s.st.Snapshot().Servers {
 		out = append(out, serverView{ID: a.ID, Name: a.Name, Address: a.Address, Port: a.Port,
 			Created: a.Created, Paired: a.Paired, Status: s.fleet.Status(a.ID)})

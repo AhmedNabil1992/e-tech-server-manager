@@ -1,5 +1,5 @@
 import { h, icon } from "./dom.js";
-import { api, setAuthLost, field, current, href, DOCS_URL } from "./lib.js";
+import { api, setAuthLost, field, current, href, DOCS_URL, badge, toast } from "./lib.js";
 import * as pages from "./pages.js";
 import { servers } from "./servers.js";
 import { dashboard } from "./dashboard.js";
@@ -64,7 +64,7 @@ function loginScreen() {
 
 // ---- shell -------------------------------------------------------------------------
 
-let navLinks = {}, hostEl = null, alertCount = null, switcher = null, offlineBox = null, serverTimer = null;
+let navLinks = {}, hostEl = null, alertCount = null, switcher = null, offlineBox = null, serverTimer = null, serverBar = null;
 
 function shell() {
   navLinks = {};
@@ -76,17 +76,18 @@ function shell() {
   navLinks.alerts.append(alertCount);
   hostEl = h("div", { class: "brand-host" });
   offlineBox = h("div", { class: "offline", role: "status" });
+  serverBar = buildServerBar();
   const main = h("main", { id: "main" });
   const logout = h("button", { class: "sm", type: "button", onclick: async () => { await api.post("/api/logout").catch(() => {}); start(); } }, "Sign out");
   root.replaceChildren(h("div", { class: "shell" },
     h("aside", { class: "side" }, h("div", { class: "brand" }, h("div", { class: "brand-mark" }, icon("gate")),
       h("div", {}, h("div", { class: "brand-name" }, "MG Server Gate"), hostEl)),
-      h("div", { class: "nav-label" }, "Server"), switcher, nodeNav,
+      h("div", { class: "nav-label" }, "Server"), nodeNav,
       h("div", { class: "nav-label" }, "Gate"), globalNav,
       h("nav", { class: "nav", "aria-label": "Help" },
         h("a", { href: DOCS_URL, target: "_blank", rel: "noopener noreferrer" }, icon("docs"), "Docs")),
       h("div", { class: "side-foot" }, h("div", {}, `Signed in as ${session.user}`), logout, h("div", {}, session.version))),
-    h("div", { class: "main-col" }, offlineBox, main)));
+    h("div", { class: "main-col" }, serverBar, offlineBox, main)));
   startServerPoll();
   return main;
 }
@@ -120,6 +121,7 @@ function renderSwitcher() {
   switcher.value = current.id;
   const s = serverList.find(x => x.id === current.id);
   current.name = s?.name || "";
+  renderServerBar(s);
   if (!offlineBox) return;
   if (!known && serverList.length) {
     offlineBox.replaceChildren(h("div", { class: "callout critical" }, h("p", {}, "This server is not in the core's list. "), h("a", { href: "#/servers" }, "Open Servers")));
@@ -132,6 +134,44 @@ function renderSwitcher() {
   } else {
     offlineBox.replaceChildren();
   }
+}
+
+function serverState(s) {
+  if (!s) return badge("idle", "Unknown");
+  if (s.local) return badge("good", "Core");
+  if (s.status.online) return badge("good", "Online");
+  if (s.status.paired) return badge("critical", "Offline");
+  return badge("warning", "Not linked");
+}
+
+// The bar on top of every server page: which server this is, its address, its state,
+// and the switch to another one. Built once; the poll only updates its text, so an open
+// dropdown stays open.
+let barName = null, barIp = null, barIpText = null, barState = null;
+
+function buildServerBar() {
+  barName = h("span", { class: "server-name" });
+  barIpText = h("span", { class: "mono" });
+  const copy = h("button", { class: "ghost sm icon-only", type: "button", title: "Copy IP",
+    onclick: async () => {
+      try { await navigator.clipboard.writeText(barIpText.textContent); toast("Copied"); }
+      catch { toast("Your browser blocked copying: select the text and copy it by hand", "error"); }
+    } }, icon("copy"));
+  barIp = h("span", { class: "server-ip", hidden: true }, barIpText, copy);
+  barState = h("span", {});
+  return h("header", { class: "server-bar", "aria-label": "Server" },
+    h("div", { class: "server-id" }, barName, barIp, barState),
+    h("span", { class: "spacer" }), switcher);
+}
+
+function renderServerBar(s) {
+  if (!barName) return;
+  const ip = s?.address || "";
+  barName.textContent = s?.name || current.id;
+  barIpText.textContent = ip;
+  barIp.hidden = !ip;
+  barIp.querySelector("button").setAttribute("aria-label", `Copy ${ip}`);
+  barState.replaceChildren(serverState(s));
 }
 
 const app = {
@@ -169,6 +209,7 @@ function route() {
   const key = r.global || r.page;
   Object.entries(navLinks).forEach(([k, a]) => k === key ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current"));
   if (offlineBox) offlineBox.hidden = !!r.global;
+  if (serverBar) serverBar.hidden = !!r.global;
   cleanup?.();
   main.replaceChildren();
   main.scrollTop = 0;

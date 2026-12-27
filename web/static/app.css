@@ -112,7 +112,19 @@ code, pre, .mono { font-family: var(--mono); font-size: 12.5px; }
 .main-col { min-width: 0; display: flex; flex-direction: column; }
 .offline:not(:empty) { padding: 16px 28px 0; max-width: 1280px; width: 100%; margin: 0 auto; box-sizing: border-box; }
 .nav-label { padding: 12px 10px 4px; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-2); }
-.switcher { margin: 0 2px 6px; width: auto; }
+.switcher { width: auto; max-width: 260px; }
+.server-bar {
+  position: sticky; top: 0; z-index: 5;
+  display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+  padding: 10px 28px; min-height: 52px;
+  background: var(--page); border-bottom: 1px solid var(--border);
+}
+.server-bar .spacer { flex: 1; }
+.server-id { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; min-width: 0; }
+.server-name { font-weight: 600; font-size: 15px; overflow-wrap: anywhere; }
+.server-ip { display: inline-flex; align-items: center; gap: 2px; color: var(--text-2); }
+.server-ip .icon-only { padding: 0 5px; }
+.server-ip svg { width: 14px; height: 14px; }
 .cmd { white-space: pre; user-select: all; }
 .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--text-2); margin-right: 6px; }
 .dot.good { background: var(--good); }
@@ -132,7 +144,7 @@ main { padding: 24px 28px 64px; min-width: 0; }
   .brand-host, .side-foot { display: none; }
   .nav { display: flex; gap: 2px; }
   .nav-label { display: none; }
-  .switcher { margin: 0 6px; flex: none; }
+  .server-bar { position: static; padding: 10px 16px; }
   .offline:not(:empty) { padding: 16px 16px 0; }
   main { padding: 16px; }
 }
