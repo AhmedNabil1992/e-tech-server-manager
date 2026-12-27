@@ -43,6 +43,7 @@ Generated from the git history; do not edit by hand.
 
 ### Dependencies
 
+- Bump docker/login-action from 3.7.0 to 4.8.0 ([7c9b2a8](https://github.com/MagdyElsayyad/mg-server-manager/commit/7c9b2a8))
 - Bump docker/setup-buildx-action from 3.12.0 to 4.4.1 ([a26f75e](https://github.com/MagdyElsayyad/mg-server-manager/commit/a26f75e))
 
 ### Changed
