@@ -2,6 +2,12 @@
 
 Generated from the git history; do not edit by hand.
 
+## 2026-12-28
+
+### Fixed
+
+- Fix HTTPS domains on nginx older than 1.25.1 (#11) ([b732405](https://github.com/MagdyElsayyad/mg-server-manager/commit/b732405))
+
 ## 2026-12-27
 
 ### Added
