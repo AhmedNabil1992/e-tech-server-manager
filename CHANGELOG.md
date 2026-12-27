@@ -13,6 +13,7 @@ Generated from the git history; do not edit by hand.
 
 ### Fixed
 
+- Let each server of an app have its own .env file ([ddd3472](https://github.com/MagdyElsayyad/mg-server-manager/commit/ddd3472))
 - Fix 16 backend bugs across panics, races, deploys, fleet, nginx, and alerts ([a276664](https://github.com/MagdyElsayyad/mg-server-manager/commit/a276664))
 - Fix app deploys when the folder has an unusable .git ([25474da](https://github.com/MagdyElsayyad/mg-server-manager/commit/25474da))
 
