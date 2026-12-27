@@ -13,6 +13,7 @@ Generated from the git history; do not edit by hand.
 
 ### Fixed
 
+- Fix 16 backend bugs across panics, races, deploys, fleet, nginx, and alerts ([a276664](https://github.com/MagdyElsayyad/mg-server-manager/commit/a276664))
 - Fix app deploys when the folder has an unusable .git ([25474da](https://github.com/MagdyElsayyad/mg-server-manager/commit/25474da))
 
 ### Security
@@ -25,6 +26,7 @@ Generated from the git history; do not edit by hand.
 
 ### Changed
 
+- Keep auto deploys after a manual one, and keep the pending update's tag ([b8cf594](https://github.com/MagdyElsayyad/mg-server-manager/commit/b8cf594))
 - Tighten how credentials and client addresses are handled ([015008d](https://github.com/MagdyElsayyad/mg-server-manager/commit/015008d))
 - Open source the project: MIT license, contributor docs and PR checks ([ab9e661](https://github.com/MagdyElsayyad/mg-server-manager/commit/ab9e661))
 - Push ([d150fb4](https://github.com/MagdyElsayyad/mg-server-manager/commit/d150fb4))
