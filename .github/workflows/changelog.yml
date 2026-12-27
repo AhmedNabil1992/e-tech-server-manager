@@ -1,0 +1,35 @@
+name: Changelog
+
+# Rewrites CHANGELOG.md after every change to master and every release tag, and
+# commits it. A push made with GITHUB_TOKEN starts no other workflow.
+on:
+  push:
+    branches: [master]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: changelog
+
+jobs:
+  changelog:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: master
+          fetch-depth: 0
+
+      - run: python3 scripts/changelog.py
+
+      - name: Commit if it changed
+        run: |
+          git add CHANGELOG.md
+          git diff --cached --quiet && exit 0
+          git -c user.name='github-actions[bot]' \
+              -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+              commit -m 'Update changelog'
+          git push origin master

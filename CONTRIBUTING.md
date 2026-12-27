@@ -17,6 +17,8 @@ For a security problem, do not open an issue: see [SECURITY.md](SECURITY.md).
 
 For a large change, open an issue first so we can agree on the approach.
 
+[CHANGELOG.md](CHANGELOG.md) is generated from commit subjects, so do not edit it. Start each subject with what the change does: `Add`, `Fix`, `Remove`, `Harden`, or another verb for a change.
+
 ## Build and test
 
 You need Go (the version in `go.mod`) or Docker.

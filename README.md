@@ -625,3 +625,7 @@ Issues and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md), an
 ## License
 
 [MIT](LICENSE)
+
+## Changelog
+
+See [CHANGELOG.md](CHANGELOG.md).

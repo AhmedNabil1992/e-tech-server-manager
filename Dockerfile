@@ -28,6 +28,7 @@ RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath \
 # Runs as root because the Docker socket and the host's /proc need it; compose
 # drops every capability and mounts the filesystem read-only.
 FROM gcr.io/distroless/static-debian12@sha256:d75cdd72874d4790092fcb1b058493ecf6bb5bf2b2b897045b00ff01d91843f2 AS agent
+LABEL org.opencontainers.image.source=https://github.com/MagdyElsayyad/mg-server-manager
 ARG VERSION=dev
 LABEL org.opencontainers.image.version=$VERSION
 COPY --from=build /out/mg-agent /mg-agent
@@ -40,12 +41,14 @@ ENTRYPOINT ["/mg-agent"]
 # or an agent with the host's Docker socket and the app's folder. docker:cli brings
 # the docker CLI with the compose and buildx plugins.
 FROM docker:cli@sha256:cc8dfc3346c62e18fef4a763004e6a4a09edbe23c2796b5a531bc416fea27439 AS runner
+LABEL org.opencontainers.image.source=https://github.com/MagdyElsayyad/mg-server-manager
 ARG VERSION=dev
 LABEL org.opencontainers.image.version=$VERSION
 RUN apk add --no-cache git openssh-client bash curl ca-certificates
 
 # The core is the last stage, so a plain `docker build` makes it.
 FROM gcr.io/distroless/static-debian12@sha256:d75cdd72874d4790092fcb1b058493ecf6bb5bf2b2b897045b00ff01d91843f2 AS core
+LABEL org.opencontainers.image.source=https://github.com/MagdyElsayyad/mg-server-manager
 ARG VERSION=dev
 LABEL org.opencontainers.image.version=$VERSION
 COPY --from=build /out/mg-gate /mg-gate
