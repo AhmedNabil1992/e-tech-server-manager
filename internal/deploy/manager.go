@@ -54,6 +54,7 @@ type Manager struct {
 
 	cmu     sync.Mutex
 	commits map[string]commitsSeen // newest commits of each app's branch, by app
+	reading map[string]bool        // apps whose commits are being read in the background
 }
 
 // deliveryTTL is how long a webhook delivery ID is remembered, so the same signed
@@ -85,7 +86,7 @@ type job struct {
 
 func NewManager(ctx context.Context, st *store.Store, c Caller, n Notifier) *Manager {
 	return &Manager{st: st, call: c, notify: n, bg: ctx, jobs: map[string]*job{}, polling: map[string]bool{},
-		deliveries: map[string]time.Time{}, commits: map[string]commitsSeen{}}
+		deliveries: map[string]time.Time{}, commits: map[string]commitsSeen{}, reading: map[string]bool{}}
 }
 
 func key(app, target string) string { return app + "|" + target }

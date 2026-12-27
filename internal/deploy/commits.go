@@ -508,3 +508,42 @@ func (m *Manager) AppCommits(ctx context.Context, appID string) ([]Commit, error
 	m.cmu.Unlock()
 	return list, err
 }
+
+// HeadCommit returns the last read commit at the tip of an app's branch without
+// waiting on the repository: when there is no fresh read, one starts in the
+// background and a later call has it. ok is false while nothing is known yet.
+func (m *Manager) HeadCommit(appID string) (c Commit, ok bool) {
+	snap := m.st.Snapshot()
+	a := snap.App(appID)
+	if a == nil {
+		return Commit{}, false
+	}
+	m.cmu.Lock()
+	e, seen := m.commits[appID]
+	match := seen && e.repo == a.Repo && e.branch == a.Branch
+	fresh := match && (a.Head == "" || e.err != nil || e.head == a.Head)
+	if fresh {
+		ttl := commitsFresh
+		if e.err != nil {
+			ttl = commitsRetry
+		}
+		fresh = time.Since(e.at) < ttl
+	}
+	start := !fresh && !m.reading[appID]
+	if start {
+		m.reading[appID] = true
+	}
+	m.cmu.Unlock()
+	if start {
+		go func() {
+			_, _ = m.AppCommits(m.bg, appID)
+			m.cmu.Lock()
+			delete(m.reading, appID)
+			m.cmu.Unlock()
+		}()
+	}
+	if match && len(e.list) > 0 && (a.Head == "" || e.list[0].ID == a.Head) {
+		return e.list[0], true
+	}
+	return Commit{}, false
+}

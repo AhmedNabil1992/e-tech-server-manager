@@ -12,17 +12,56 @@ const short = c => (c ? c.slice(0, 7) : "");
 const slug = s => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || "app";
 const appHref = id => `#/apps/${encodeURIComponent(id)}`;
 
-function runBadge(t) {
+// targetState is a target's deploy status: a badge kind and its words.
+function targetState(t) {
   const l = t.last;
-  if (t.missing) return badge("critical", "Server removed");
-  if (!l) return t.deployed ? badge("good", `Deployed ${short(t.deployed)}`) : badge("idle", "Not deployed yet");
+  if (t.missing) return ["critical", "Server removed"];
+  if (!l) return t.deployed ? ["good", `Deployed ${short(t.deployed)}`] : ["idle", "Not deployed yet"];
   switch (l.state) {
-    case "starting": return badge("warning", "Starting…");
-    case "running": return badge("warning", `Deploying ${short(l.commit) || "…"}`);
-    case "succeeded": return badge("good", `Deployed ${short(l.commit)}`);
-    case "canceled": return badge("idle", "Canceled");
-    default: return badge("critical", "Deploy failed");
+    case "starting": return ["warning", "Starting…"];
+    case "running": return ["warning", `Deploying ${short(l.commit) || "…"}`];
+    case "succeeded": return ["good", `Deployed ${short(l.commit)}`];
+    case "canceled": return ["idle", "Canceled"];
+    default: return ["critical", "Deploy failed"];
   }
+}
+
+function runBadge(t) { return badge(...targetState(t)); }
+
+// repoName shortens a repository address to its owner/name.
+function repoName(repo) {
+  const m = /[/:]([^/:]+\/[^/]+?)(?:\.git)?\/?$/.exec(repo || "");
+  return m ? m[1] : repo;
+}
+
+// liveCommit is the commit a target runs, as far as the gate knows.
+const liveCommit = t => (t.last?.state === "succeeded" ? t.last.commit : t.deployed) || "";
+
+// serverTag is one target on the apps list: its server's name and a status dot, with a
+// short note only when it is not simply running the branch tip.
+function serverTag(a, t) {
+  const [kind, text] = targetState(t);
+  const behind = kind === "good" && a.head && liveCommit(t) && liveCommit(t) !== a.head;
+  const note = kind !== "good" ? text.replace(/ yet$/, "") : behind ? short(liveCommit(t)) : "";
+  const tip = [label(a, t), t.dir, text, t.auto ? "Deploys on every push" : "Deploys by hand",
+    t.last?.state === "failed" ? t.last.message : ""].filter(Boolean).join("\n");
+  return h("span", { class: `srv-tag ${kind}${behind ? " behind" : ""}`, title: tip },
+    h("span", {}, label(a, t)),
+    note ? h("span", { class: "srv-note" }, note) : null,
+    t.auto ? null : h("span", { class: "srv-note" }, "manual"));
+}
+
+// targetsSummary sums up where an app's targets stand, in a few words.
+function targetsSummary(a) {
+  const n = a.targets.length;
+  const kinds = a.targets.map(t => targetState(t)[0]);
+  const count = k => kinds.filter(x => x === k).length;
+  const onTip = a.targets.filter((t, i) => kinds[i] === "good" && a.head && liveCommit(t) === a.head).length;
+  const parts = [`${n} server${n > 1 ? "s" : ""}`];
+  if (onTip) parts.push(onTip === n ? `all on ${short(a.head)}` : `${onTip} on ${short(a.head)}`);
+  if (count("warning")) parts.push(`${count("warning")} deploying`);
+  if (count("critical")) parts.push(`${count("critical")} need attention`);
+  return parts.join(" · ");
 }
 
 const running = t => t.last && (t.last.state === "starting" || t.last.state === "running");
@@ -65,12 +104,13 @@ function appList(root, app) {
       h("span", { class: "spacer" }), h("button", { class: "primary", type: "button", onclick: add }, icon("plus"), "Add app")),
     body));
 
-  let list = [], lastSig = "";
+  let list = [], lastSig = "", lastPaint = 0;
   async function load() {
     const r = await api.get("/api/apps");
     list = r.apps;
-    const sig = JSON.stringify(list); // redrawn only on a change: see appPage
-    if (sig !== lastSig) { lastSig = sig; render(); }
+    // Redrawn only on a change, or now and then for the "ago" times: see appPage.
+    const sig = JSON.stringify(list);
+    if (sig !== lastSig || Date.now() - lastPaint > 60000) { lastSig = sig; lastPaint = Date.now(); render(); }
   }
 
   function render() {
@@ -82,13 +122,20 @@ function appList(root, app) {
     }
     const rows = list.map(a => {
       const auto = a.targets.filter(t => t.auto).length;
-      return h("tr", {},
-        h("td", {}, h("a", { href: appHref(a.id), class: "cell-main" }, a.name),
-          h("div", { class: "cell-sub mono" }, a.repo), h("div", { class: "cell-sub" }, `branch ${a.branch}`, a.head ? ` · at ${short(a.head)}` : "")),
-        h("td", {}, a.targets.length ? h("div", { class: "stack" }, a.targets.map(t => h("div", {},
-          h("div", { class: "row" }, h("span", {}, t.name), runBadge(t), t.auto ? h("span", { class: "chip" }, "auto") : null),
-          h("div", { class: "cell-sub mono" }, t.dir),
-          t.last?.state === "failed" ? h("div", { class: "error-text" }, t.last.message) : null)))
+      const c = a.headCommit;
+      const failing = a.targets.filter(t => t.last?.state === "failed");
+      return h("tr", { class: "app-row" },
+        h("td", { class: "app-cell" }, h("a", { href: appHref(a.id), class: "cell-main", title: a.repo }, a.name),
+          c ? h("div", { class: "app-commit", title: c.subject }, c.subject) : null,
+          h("div", { class: "cell-sub" }, h("span", { class: "mono" }, a.branch),
+            a.head ? [" · ", h("span", { class: "mono" }, short(a.head))] : null,
+            c?.author ? ` · ${c.author}` : "", c?.when ? ` · ${ago(c.when)}` : ""),
+          h("div", { class: "cell-sub mono repo" }, repoName(a.repo))),
+        h("td", {}, a.targets.length ? h("div", { class: "stack tight" },
+          h("div", { class: "cell-sub" }, targetsSummary(a)),
+          h("div", { class: "srv-tags" }, a.targets.map(t => serverTag(a, t))),
+          failing.length ? h("div", { class: "error-text small" },
+            `${label(a, failing[0])}: ${failing[0].last.message || "the deploy failed"}`, failing.length > 1 ? ` (and ${failing.length - 1} more)` : "") : null)
           : h("a", { href: appHref(a.id), class: "muted" }, "No servers yet: add one")),
         h("td", {}, auto ? h("div", { class: "stack small" },
           h("div", {}, "Webhook on push"),

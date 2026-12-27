@@ -132,6 +132,9 @@ type appView struct {
 	Targets       []targetView `json:"targets"`
 	Created       time.Time    `json:"created"`
 	Updated       time.Time    `json:"updated"`
+
+	// HeadCommit is the commit at the branch tip, on the list only, once it was read.
+	HeadCommit *deploy.Commit `json:"headCommit,omitempty"`
 }
 
 // envView is one environment variable as the panel sees it: a secret's value is left out.
@@ -178,7 +181,11 @@ func (s *Server) getApps(w http.ResponseWriter, r *http.Request, _ store.User) {
 	snap := s.st.Snapshot()
 	out := make([]appView, 0, len(snap.Apps))
 	for _, a := range snap.Apps {
-		out = append(out, s.appView(&snap, a))
+		v := s.appView(&snap, a)
+		if c, ok := s.apps.HeadCommit(a.ID); ok {
+			v.HeadCommit = &c
+		}
+		out = append(out, v)
 	}
 	sort.Slice(out, func(i, j int) bool { return strings.ToLower(out[i].Name) < strings.ToLower(out[j].Name) })
 	writeJSON(w, http.StatusOK, map[string]any{"apps": out, "runnerImage": s.cfg.RunnerImage})
