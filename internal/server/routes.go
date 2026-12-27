@@ -38,6 +38,7 @@ func (s *Server) routes(m *http.ServeMux) {
 	// the gate itself
 	m.HandleFunc("GET /api/security", s.authed(s.getSecurity))
 	m.HandleFunc("PUT /api/security/allowlist", s.authed(s.putAllowlist))
+	m.HandleFunc("PUT /api/security/cloudflare", s.authed(s.putCloudflare))
 	m.HandleFunc("POST /api/backup", s.authed(s.postBackup))
 	m.HandleFunc("POST /api/restore", s.authed(s.postRestore))
 }

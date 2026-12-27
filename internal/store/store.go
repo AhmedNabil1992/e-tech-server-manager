@@ -85,6 +85,9 @@ type State struct {
 	ACMEKey     string        `json:"acmeKey,omitempty"`
 	ACMEAccount string        `json:"acmeAccount,omitempty"` // directory URL the key is registered with
 
+	// Core only: the gate's domain is proxied through Cloudflare (set in Settings).
+	TrustCloudflare bool `json:"trustCloudflare,omitempty"`
+
 	// Core only: the servers it controls, and the client certificate it shows them.
 	Servers []Agent  `json:"servers,omitempty"`
 	CoreTLS *KeyPair `json:"coreTLS,omitempty"`

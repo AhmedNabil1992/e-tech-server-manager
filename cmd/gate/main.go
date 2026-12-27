@@ -89,10 +89,8 @@ func run() error {
 	go cm.RenewLoop(ctx)
 	go node.InitNginx(ctx, ng, apply)
 	go trackProxies(ctx, ng, srv)
-	if cfg.Cloudflare {
-		srv.SetCloudflare(cloudflare.Builtin())
-		go trackCloudflare(ctx, srv)
-	}
+	srv.SetCloudflare(cloudflare.Builtin())
+	go trackCloudflare(ctx, srv)
 	go fl.Run(ctx, 15*time.Second)
 
 	hs := &http.Server{Addr: cfg.Listen, Handler: srv.Handler(), ReadHeaderTimeout: 10 * time.Second,
@@ -182,26 +180,30 @@ func syncAdmin(st *store.Store, name, pass string) error {
 	return err
 }
 
-// trackCloudflare refreshes Cloudflare's edge ranges once a day, and an hour after a
-// failed try; until a fetch succeeds the gate trusts the list built into it.
+// trackCloudflare refreshes Cloudflare's edge ranges once a day while they are trusted,
+// and an hour after a failed try; until a fetch succeeds the gate uses the list built
+// into it. While trust is off nothing is fetched.
 func trackCloudflare(ctx context.Context, srv *server.Server) {
 	last := fmt.Sprint(cloudflare.Builtin())
+	var next time.Time
 	for {
-		wait := 24 * time.Hour
-		if list, err := cloudflare.Fetch(ctx, nil); err != nil {
-			log.Printf("cloudflare: keeping the current ranges: %v", err)
-			wait = time.Hour
-		} else {
-			if s := fmt.Sprint(list); s != last {
-				log.Printf("cloudflare: trusting X-Forwarded-For from %d ranges: %s", len(list), s)
-				last = s
+		if srv.CloudflareOn() && time.Now().After(next) {
+			next = time.Now().Add(24 * time.Hour)
+			if list, err := cloudflare.Fetch(ctx, nil); err != nil {
+				log.Printf("cloudflare: keeping the current ranges: %v", err)
+				next = time.Now().Add(time.Hour)
+			} else {
+				if s := fmt.Sprint(list); s != last {
+					log.Printf("cloudflare: trusting X-Forwarded-For from %d ranges: %s", len(list), s)
+					last = s
+				}
+				srv.SetCloudflare(list)
 			}
-			srv.SetCloudflare(list)
 		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(wait):
+		case <-time.After(time.Minute):
 		}
 	}
 }

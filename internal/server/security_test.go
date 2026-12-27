@@ -74,6 +74,7 @@ func TestClientIPCloudflare(t *testing.T) {
 		t.Fatalf("without the Cloudflare list the edge is the client: %s", got)
 	}
 	s.SetCloudflare(cloudflare.Builtin())
+	s.cfSwitch.Store(true)
 	cases := []struct{ name, remote, xff, want string }{
 		{"through Cloudflare", "172.18.0.3:5000", viaCF, "203.0.113.7"},
 		{"through Cloudflare, IPv6", "172.18.0.3:5000", "2001:db8::9, 2606:4700:10::1", "2001:db8::9"},
@@ -227,5 +228,40 @@ func TestTokenStaysWithItsHost(t *testing.T) {
 	in.Repo = "https://git.example.com/o/r.git"
 	if err := in.apply(&a); err == nil || a.Token != "" {
 		t.Fatalf("another host got the token: %q %v", a.Token, err)
+	}
+}
+
+// The Settings switch changes which address the gate sees, is saved, and refuses a
+// change that would lock the caller out.
+func TestCloudflareSwitch(t *testing.T) {
+	h, s := newTestServer(t)
+	s.SetProxies([]netip.Addr{netip.MustParseAddr("127.0.0.1")})
+	s.SetCloudflare(cloudflare.Builtin())
+	login := do(h, nil, http.MethodPost, "/api/login", `{"username":"admin","password":"test-password-123"}`)
+	if login.Code != http.StatusOK {
+		t.Fatalf("login: %d %s", login.Code, login.Body)
+	}
+	c := login.Result().Cookies()[0]
+	put := func(body string) int {
+		r := httptest.NewRequest(http.MethodPut, "/api/security/cloudflare", strings.NewReader(body))
+		r.RemoteAddr = "127.0.0.1:1234"
+		r.AddCookie(c)
+		r.Header.Set("X-Gate", "1")
+		r.Header.Set("X-Forwarded-For", "203.0.113.7, 162.158.10.20")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, r)
+		return rec.Code
+	}
+	if s.CloudflareOn() {
+		t.Fatal("on by default")
+	}
+	if code := put(`{"enabled":true}`); code != http.StatusOK || !s.CloudflareOn() || !s.st.Snapshot().TrustCloudflare {
+		t.Fatalf("turning on: %d", code)
+	}
+	// Only the real visitor is allowed: turning the switch off would hide it.
+	_ = s.st.Update(func(st *store.State) error { st.AllowedIPs = []string{"203.0.113.7"}; return nil })
+	s.reloadAllowlist()
+	if code := put(`{"enabled":false}`); code != http.StatusBadRequest || !s.CloudflareOn() {
+		t.Fatalf("locking out: %d", code)
 	}
 }
