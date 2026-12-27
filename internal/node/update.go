@@ -156,10 +156,26 @@ func (s *Node) update(ctx context.Context, apply bool) (state, msg, latest, help
 		return "", "", "", "", err
 	}
 	// Keep the running image findable once its tag moves to the newer pull.
+	prevRef := docker.Repo(ref) + ":" + selfupdate.PreviousTag
+	tagged := false
 	if err := s.dc.Tag(ctx, self.Image, docker.Repo(ref), selfupdate.PreviousTag); err != nil {
 		log.Printf("update: cannot tag the running image: %v", err)
+	} else {
+		tagged = true
+	}
+	// Drop it again only while ref still names the running image: with a newer pull
+	// already downloaded, it is the running image's only name.
+	untagPrev := func() {
+		if !tagged {
+			return
+		}
+		uctx := context.WithoutCancel(ctx)
+		if cur, err := s.dc.ImageInspect(uctx, ref); err == nil && cur.ID == self.Image {
+			_ = s.dc.Untag(uctx, prevRef)
+		}
 	}
 	if err := s.dc.PullImage(ctx, ref); err != nil {
+		untagPrev()
 		return "", "", "", "", fmt.Errorf("could not download %s: %v. A server whose image is built on the server itself cannot update from here: rebuild it there", ref, err)
 	}
 	img, err := s.dc.ImageInspect(ctx, ref)
@@ -168,6 +184,7 @@ func (s *Node) update(ctx context.Context, apply bool) (state, msg, latest, help
 	}
 	latest = imageVersion(img)
 	if img.ID == self.Image {
+		untagPrev()
 		return updUpToDate, "Already running the newest image (" + latest + ")", latest, "", nil
 	}
 	if !apply {

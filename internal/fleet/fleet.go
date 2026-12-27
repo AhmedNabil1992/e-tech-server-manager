@@ -150,16 +150,16 @@ func (m *Manager) transport(a store.Agent) *http.Transport {
 		c.tr.CloseIdleConnections()
 	}
 	fp := a.AgentFP
-	tr := m.newTransport(func() string { return fp })
+	tr := m.newTransport(m.cert, func() string { return fp })
 	m.conns[a.ID] = &conn{key: key, tr: tr}
 	return tr
 }
 
-func (m *Manager) newTransport(fp func() string) *http.Transport {
+func (m *Manager) newTransport(cert tls.Certificate, fp func() string) *http.Transport {
 	return &http.Transport{
 		TLSClientConfig: &tls.Config{
 			MinVersion:   tls.VersionTLS13,
-			Certificates: []tls.Certificate{m.cert},
+			Certificates: []tls.Certificate{cert},
 			// The agent's certificate is self-signed: trust comes from the pinned
 			// fingerprint, checked below, never from a CA.
 			InsecureSkipVerify:    true,
@@ -192,7 +192,10 @@ func (m *Manager) Pair(ctx context.Context, a store.Agent) error {
 	if err != nil || len(sec) != 32 {
 		return errors.New("this server has no valid token: generate a new one")
 	}
-	tr := m.newTransport(func() string { return "" })
+	m.mu.Lock()
+	cert := m.cert
+	m.mu.Unlock()
+	tr := m.newTransport(cert, func() string { return "" })
 	defer tr.CloseIdleConnections()
 	nonce := auth.RandomToken(24)
 	body, _ := json.Marshal(agent.PairRequest{Nonce: nonce})
@@ -276,6 +279,7 @@ func (m *Manager) check(ctx context.Context, a store.Agent) {
 			// The agent made a new certificate (its state was reset). Pairing again
 			// is safe: it only succeeds if the agent still has this server's secret.
 			if perr := m.Pair(ctx, a); perr == nil {
+				m.relay.repush(a.ID)
 				if snap := m.st.Snapshot(); snap.Server(a.ID) != nil {
 					x := snap.Server(a.ID)
 					a = *x

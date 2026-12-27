@@ -215,6 +215,9 @@ func (s *sideband) Read(p []byte) (int, error) {
 			s.eof = true
 			continue
 		}
+		if len(line) == 0 {
+			continue
+		}
 		switch line[0] {
 		case 1:
 			s.buf = line[1:]

@@ -234,7 +234,7 @@ func NotifyAs(ctx context.Context, a store.AlertSettings, host string, e Event) 
 	if a.SMTPHost != "" && a.SMTPTo != "" {
 		sent = true
 		subj := fmt.Sprintf("[%s] %s", host, firstLine(e.Message))
-		if err := mail(a, subj, text+"\n\nTime: "+e.T.Format(time.RFC1123)); err != nil {
+		if err := mail(ctx, a, subj, text+"\n\nTime: "+e.T.Format(time.RFC1123)); err != nil {
 			errs = append(errs, fmt.Errorf("email: %w", err))
 		}
 	}
@@ -285,7 +285,7 @@ func webhook(ctx context.Context, url, text string, e Event) error {
 
 func clean(s string) string { return strings.NewReplacer("\r", "", "\n", "").Replace(s) }
 
-func mail(a store.AlertSettings, subject, body string) error {
+func mail(ctx context.Context, a store.AlertSettings, subject, body string) error {
 	from := clean(a.SMTPFrom)
 	if from == "" {
 		from = clean(a.SMTPUser)
@@ -309,18 +309,36 @@ func mail(a store.AlertSettings, subject, body string) error {
 	if a.SMTPUser != "" {
 		auth = smtp.PlainAuth("", a.SMTPUser, a.SMTPPass, a.SMTPHost)
 	}
-	if port != 465 { // 587/25: SendMail upgrades with STARTTLS when offered
-		return smtp.SendMail(addr, auth, from, to, []byte(msg))
+	d := &net.Dialer{Timeout: 15 * time.Second}
+	tlsCfg := &tls.Config{ServerName: a.SMTPHost}
+	var conn net.Conn
+	var err error
+	if port == 465 {
+		conn, err = (&tls.Dialer{NetDialer: d, Config: tlsCfg}).DialContext(ctx, "tcp", addr)
+	} else {
+		conn, err = d.DialContext(ctx, "tcp", addr)
 	}
-	conn, err := tls.DialWithDialer(&net.Dialer{Timeout: 15 * time.Second}, "tcp", addr, &tls.Config{ServerName: a.SMTPHost})
 	if err != nil {
 		return err
 	}
+	deadline := time.Now().Add(30 * time.Second)
+	if dl, ok := ctx.Deadline(); ok && dl.Before(deadline) {
+		deadline = dl
+	}
+	_ = conn.SetDeadline(deadline)
 	c, err := smtp.NewClient(conn, a.SMTPHost)
 	if err != nil {
+		conn.Close()
 		return err
 	}
 	defer c.Close()
+	if port != 465 {
+		if ok, _ := c.Extension("STARTTLS"); ok {
+			if err := c.StartTLS(tlsCfg); err != nil {
+				return err
+			}
+		}
+	}
 	if auth != nil {
 		if err := c.Auth(auth); err != nil {
 			return err

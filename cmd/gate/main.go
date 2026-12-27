@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -133,13 +134,14 @@ func trackProxies(ctx context.Context, ng *nginx.Manager, srv *server.Server) {
 func subcommand(cmd string, args []string) int {
 	switch cmd {
 	case "healthcheck":
-		port := "7070"
-		if v := os.Getenv("GATE_LISTEN"); v != "" && v[0] == ':' {
-			port = v[1:]
-		}
+		port := healthPort(os.Getenv("GATE_LISTEN"))
 		c := &http.Client{Timeout: 3 * time.Second}
 		resp, err := c.Get("http://127.0.0.1:" + port + "/healthz")
-		if err != nil || resp.StatusCode != 200 {
+		if err != nil {
+			return 1
+		}
+		resp.Body.Close()
+		if resp.StatusCode != 200 {
 			return 1
 		}
 		return 0
@@ -153,6 +155,13 @@ func subcommand(cmd string, args []string) int {
 	}
 	fmt.Fprintf(os.Stderr, "unknown command %q (try: setup, healthcheck, version)\n", cmd)
 	return 2
+}
+
+func healthPort(listen string) string {
+	if _, port, err := net.SplitHostPort(listen); err == nil && port != "" {
+		return port
+	}
+	return "7070"
 }
 
 // syncAdmin makes the admin account match GATE_ADMIN_USER and GATE_ADMIN_PASSWORD

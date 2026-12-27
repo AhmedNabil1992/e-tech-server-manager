@@ -6,9 +6,12 @@
 package nginx
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"net/netip"
 	"os"
@@ -22,6 +25,8 @@ import (
 	"servergate/internal/docker"
 	"servergate/internal/store"
 )
+
+var errContainerNotFound = errors.New("container not found")
 
 const marker = "# Managed by server-gate. Edits here are overwritten: change the domain in the gate instead."
 const commonFile = "gate-00-common.conf"
@@ -105,22 +110,35 @@ func (m *Manager) nginx(ctx context.Context) (*docker.ContainerJSON, error) {
 }
 
 // reach returns the name or IP nginx should use for target, connecting nginx to one
-// of target's networks if they share none.
+// of target's networks if they share none. User-defined networks are preferred over
+// the default "bridge" network so nginx resolves containers by DNS name rather than a
+// container IP that changes on recreate.
 func (m *Manager) reach(ctx context.Context, ng, target *docker.ContainerJSON) (string, error) {
 	if target.HostConfig.NetworkMode == "host" {
+		if ng.HostConfig.NetworkMode == "host" {
+			return "127.0.0.1", nil
+		}
 		gw := gateway(ng)
 		if gw == "" {
 			return "", fmt.Errorf("%s uses host networking and nginx has no gateway address", target.Name)
 		}
 		return gw, nil
 	}
-	for name, ep := range target.NetworkSettings.Networks {
+	var shared []string
+	for name := range target.NetworkSettings.Networks {
 		if _, ok := ng.NetworkSettings.Networks[name]; ok {
-			if name == "bridge" { // the default bridge has no DNS for container names
-				return ep.IPAddress, nil
-			}
-			return target.Name, nil
+			shared = append(shared, name)
 		}
+	}
+	if len(shared) > 0 {
+		sort.Strings(shared)
+		for _, name := range shared {
+			if name != "bridge" {
+				return target.Name, nil
+			}
+		}
+		// Only the default bridge is shared, which has no DNS for container names.
+		return target.NetworkSettings.Networks["bridge"].IPAddress, nil
 	}
 	names := make([]string, 0, len(target.NetworkSettings.Networks))
 	for n := range target.NetworkSettings.Networks {
@@ -133,6 +151,12 @@ func (m *Manager) reach(ctx context.Context, ng, target *docker.ContainerJSON) (
 	}
 	sort.Strings(names)
 	netName := names[0]
+	for _, n := range names {
+		if n != "bridge" {
+			netName = n
+			break
+		}
+	}
 	if err := m.dc.NetworkConnect(ctx, netName, ng.ID); err != nil {
 		return "", fmt.Errorf("connect nginx to network %s: %w", netName, err)
 	}
@@ -210,7 +234,7 @@ func (m *Manager) upstreamFor(ctx context.Context, ng *docker.ContainerJSON, d s
 		t, err := m.dc.Inspect(ctx, d.TargetHost)
 		if err != nil {
 			if docker.IsNotFound(err) {
-				return "", fmt.Errorf("container %q not found", d.TargetHost)
+				return "", fmt.Errorf("container %q not found: %w", d.TargetHost, errContainerNotFound)
 			}
 			return "", err
 		}
@@ -220,6 +244,9 @@ func (m *Manager) upstreamFor(ctx context.Context, ng *docker.ContainerJSON, d s
 		}
 		return scheme + "://" + net.JoinHostPort(host, port), nil
 	case "host":
+		if ng.HostConfig.NetworkMode == "host" {
+			return scheme + "://" + net.JoinHostPort("127.0.0.1", port), nil
+		}
 		gw := gateway(ng)
 		if gw == "" {
 			return "", errors.New("nginx has no Docker gateway address to reach the host")
@@ -229,6 +256,21 @@ func (m *Manager) upstreamFor(ctx context.Context, ng *docker.ContainerJSON, d s
 		return scheme + "://" + net.JoinHostPort(d.TargetHost, port), nil
 	}
 	return "", fmt.Errorf("unknown target kind %q", d.TargetKind)
+}
+
+// CheckTarget verifies that nginx can reach d's target before saving a domain change.
+func (m *Manager) CheckTarget(ctx context.Context, d store.Domain) error {
+	if !d.Enabled {
+		return nil
+	}
+	ng, err := m.nginx(ctx)
+	if err != nil {
+		return err
+	}
+	if _, err := m.upstreamFor(ctx, ng, d); err != nil {
+		return fmt.Errorf("%s: %w", d.Primary(), err)
+	}
+	return nil
 }
 
 func (m *Manager) CertPaths(primary string) (fullchain, key string) {
@@ -254,6 +296,7 @@ func (m *Manager) Apply(ctx context.Context, domains []store.Domain) error {
 	if err != nil {
 		return err
 	}
+	resolver := m.resolverDirective(ng)
 	files := map[string]string{commonFile: common()}
 	for _, d := range domains {
 		if !d.Enabled {
@@ -261,9 +304,20 @@ func (m *Manager) Apply(ctx context.Context, domains []store.Domain) error {
 		}
 		up, err := m.upstreamFor(ctx, ng, d)
 		if err != nil {
-			return fmt.Errorf("%s: %w", d.Primary(), err)
+			if d.TargetKind == "container" && errors.Is(err, errContainerNotFound) {
+				// Keep rendering the vhost with dynamic resolution so a single removed
+				// container never blocks other domains or certificate renewals.
+				log.Printf("nginx: %s: container %q not found; keeping vhost so other domains still apply", d.Primary(), d.TargetHost)
+				scheme := "http"
+				if d.TargetTLS {
+					scheme = "https"
+				}
+				up = scheme + "://" + net.JoinHostPort(d.TargetHost, fmt.Sprint(d.TargetPort))
+			} else {
+				return fmt.Errorf("%s: %w", d.Primary(), err)
+			}
 		}
-		files[fileName(d.Primary())] = m.Render(d, up, m.HasCert(d.Primary()))
+		files[fileName(d.Primary())] = m.render(d, up, m.HasCert(d.Primary()), resolver)
 	}
 	if err := os.MkdirAll(m.cfg.VhostDir, 0o755); err != nil {
 		return err
@@ -514,9 +568,73 @@ map $http_upgrade $gate_connection_upgrade {
 `
 }
 
+const dockerResolver = "    resolver 127.0.0.11 valid=10s ipv6=off;\n"
+
+// resolverDirective returns the nginx resolver line for ng. Docker's embedded DNS
+// 127.0.0.11 does not exist when nginx runs with host networking, so read the host's
+// resolv.conf there instead (or omit the directive if none is found).
+func (m *Manager) resolverDirective(ng *docker.ContainerJSON) string {
+	if ng == nil || ng.HostConfig.NetworkMode != "host" {
+		return dockerResolver
+	}
+	var paths []string
+	if m.cfg != nil && m.cfg.HostRoot != "" {
+		paths = append(paths, filepath.Join(m.cfg.HostRoot, "etc/resolv.conf"))
+	}
+	paths = append(paths, "/etc/resolv.conf")
+	for _, p := range paths {
+		if b, err := os.ReadFile(p); err == nil {
+			if line := parseResolvConf(b); line != "" {
+				return line
+			}
+		}
+	}
+	return ""
+}
+
+func parseResolvConf(b []byte) string {
+	var servers []string
+	hasV6 := false
+	sc := bufio.NewScanner(bytes.NewReader(b))
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
+			continue
+		}
+		f := strings.Fields(line)
+		if len(f) < 2 || f[0] != "nameserver" {
+			continue
+		}
+		a, err := netip.ParseAddr(f[1])
+		if err != nil || a.Zone() != "" || a.String() == "127.0.0.11" {
+			continue
+		}
+		a = a.Unmap()
+		s := a.String()
+		if a.Is6() {
+			s = "[" + s + "]"
+			hasV6 = true
+		}
+		if !slices.Contains(servers, s) {
+			servers = append(servers, s)
+		}
+	}
+	if len(servers) == 0 {
+		return ""
+	}
+	if hasV6 {
+		return "    resolver " + strings.Join(servers, " ") + " valid=30s;\n"
+	}
+	return "    resolver " + strings.Join(servers, " ") + " valid=30s ipv6=off;\n"
+}
+
 // Render produces one domain's vhost. Without a certificate it serves plain HTTP
 // (the ACME challenge must work before the first certificate exists).
 func (m *Manager) Render(d store.Domain, upstream string, hasCert bool) string {
+	return m.render(d, upstream, hasCert, dockerResolver)
+}
+
+func (m *Manager) render(d store.Domain, upstream string, hasCert bool, resolver string) string {
 	var b strings.Builder
 	names := strings.Join(d.Names, " ")
 	tls := d.HTTPS && hasCert
@@ -524,7 +642,10 @@ func (m *Manager) Render(d store.Domain, upstream string, hasCert bool) string {
 
 	b.WriteString("server {\n    listen 80;\n    listen [::]:80;\n")
 	fmt.Fprintf(&b, "    server_name %s;\n", names)
-	b.WriteString("    resolver 127.0.0.11 valid=10s ipv6=off;\n\n")
+	if resolver != "" {
+		b.WriteString(resolver)
+	}
+	b.WriteString("\n")
 	fmt.Fprintf(&b, `    location ^~ /.well-known/acme-challenge/ {
         set $gate_acme http://%s;
         proxy_pass $gate_acme;
@@ -550,7 +671,9 @@ func (m *Manager) Render(d store.Domain, upstream string, hasCert bool) string {
 	if d.ForceHTTPS {
 		b.WriteString("    add_header Strict-Transport-Security \"max-age=31536000\" always;\n")
 	}
-	b.WriteString("    resolver 127.0.0.11 valid=10s ipv6=off;\n")
+	if resolver != "" {
+		b.WriteString(resolver)
+	}
 	writeProxy(&b, d, upstream)
 	b.WriteString("}\n")
 	return b.String()

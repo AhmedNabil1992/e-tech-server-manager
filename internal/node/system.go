@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"servergate/internal/alerts"
+	"servergate/internal/docker"
 	"servergate/internal/httpx"
 	"servergate/internal/metrics"
 	"servergate/internal/store"
@@ -17,8 +18,12 @@ import (
 
 func (s *Node) getOverview(w http.ResponseWriter, r *http.Request) {
 	list, _, listErr := s.col.Containers()
-	var running, stopped, unhealthy int
+	var total, running, stopped, unhealthy int
 	for _, c := range list {
+		if c.Labels[docker.LabelDeploy] != "" {
+			continue // deploy runners are short-lived jobs, shown under Apps
+		}
+		total++
 		switch {
 		case c.State == "running" && strings.Contains(c.Status, "(unhealthy)"):
 			unhealthy++
@@ -51,7 +56,7 @@ func (s *Node) getOverview(w http.ResponseWriter, r *http.Request) {
 		"host": s.col.Latest(),
 		"gate": map[string]any{"version": s.version, "rss": metrics.SelfRSS(), "uptime": time.Since(s.started).Seconds(),
 			"goroutines": runtime.NumGoroutine(), "nginx": s.cfg.NginxContainer},
-		"containers": map[string]any{"total": len(list), "running": running, "stopped": stopped, "unhealthy": unhealthy, "error": ctrErr},
+		"containers": map[string]any{"total": total, "running": running, "stopped": stopped, "unhealthy": unhealthy, "error": ctrErr},
 		"domains":    map[string]any{"total": len(snap.Domains), "enabled": enabled, "https": https, "certIssues": certIssues},
 		"alerts":     s.al.Firing(),
 	})

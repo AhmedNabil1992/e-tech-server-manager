@@ -30,3 +30,37 @@ func TestAllowlist(t *testing.T) {
 		t.Error("bad entry accepted")
 	}
 }
+
+func TestAllowlistPartialFailureNoGrowth(t *testing.T) {
+	a, err := NewAllowlist([]string{"ok.example.com", "flaky.example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	failFlaky := false
+	okIP := "198.51.100.1"
+	a.lookup = func(ctx context.Context, host string) ([]netip.Addr, error) {
+		if host == "ok.example.com" {
+			return []netip.Addr{netip.MustParseAddr(okIP)}, nil
+		}
+		if failFlaky {
+			return nil, context.DeadlineExceeded
+		}
+		return []netip.Addr{netip.MustParseAddr("198.51.100.2")}, nil
+	}
+	a.Refresh(context.Background())
+	failFlaky = true
+	okIP = "198.51.100.3"
+	for range 10 {
+		a.Refresh(context.Background())
+	}
+	got := *a.resolved.Load()
+	if len(got) != 2 {
+		t.Fatalf("expected 2 deduplicated IPs after repeated partial failures, got %d: %v", len(got), got)
+	}
+	if !a.Allowed(netip.MustParseAddr("198.51.100.3")) || !a.Allowed(netip.MustParseAddr("198.51.100.2")) {
+		t.Fatalf("expected updated ok IP and cached flaky IP, got %v", got)
+	}
+	if a.Allowed(netip.MustParseAddr("198.51.100.1")) {
+		t.Fatalf("stale IP of healthy host was kept: %v", got)
+	}
+}

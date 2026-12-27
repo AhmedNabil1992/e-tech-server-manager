@@ -265,11 +265,22 @@ func (m *Manager) once(appID, server string, req request) {
 	if a == nil || a.Target(server) == nil {
 		return
 	}
+	prev := m.previousState(appID, server)
 	commit := req.Commit
 	if commit == "" {
 		// Name the commit up front, so every server gets the same one. If the git host
 		// cannot be read, commit stays empty and the runner checks out the branch tip.
 		commit = m.tip(ctx, a, req.Expect)
+		// Only a webhook deploy, which goes to every auto server, marks the tip as seen.
+		// A manual one may skip some, and the poller must still deploy it to them.
+		if commit != "" && req.Trigger == "webhook" {
+			_ = m.st.Update(func(s *store.State) error {
+				if x := s.App(appID); x != nil {
+					x.Head, x.HeadSeen = commit, time.Now()
+				}
+				return nil
+			})
+		}
 	}
 	ref := store.AppRunRef{State: StateStarting, Commit: commit, Trigger: req.Trigger, Started: time.Now()}
 	m.setLast(appID, server, ref)
@@ -297,12 +308,12 @@ func (m *Manager) once(appID, server string, req request) {
 	if err != nil {
 		ref.State, ref.Message, ref.Finished = StateFailed, "Could not start: "+err.Error(), time.Now()
 		m.setLast(appID, server, ref)
-		m.report(a.Name, server, ref, "")
+		m.report(a.Name, server, ref, prev)
 		return
 	}
 	ref.ID, ref.State, ref.Message = run.ID, StateRunning, ""
 	m.setLast(appID, server, ref)
-	m.watch(ctx, a.Name, appID, server, ref, limit)
+	m.watch(ctx, a.Name, appID, server, ref, limit, prev)
 }
 
 // tip reads the commit at the tip of a's branch ("" if the git host cannot be read).
@@ -341,12 +352,11 @@ func (m *Manager) follow(appID, server, runID string) {
 	if a == nil || a.Target(server) == nil || a.Target(server).Last == nil {
 		return
 	}
-	m.watch(m.bg, a.Name, appID, server, *a.Target(server).Last, time.Duration(max(a.TimeoutMin, 1))*time.Minute)
+	m.watch(m.bg, a.Name, appID, server, *a.Target(server).Last, time.Duration(max(a.TimeoutMin, 1))*time.Minute, "")
 }
 
 // watch polls the server until the run ends, then records and reports the outcome.
-func (m *Manager) watch(ctx context.Context, name, appID, server string, ref store.AppRunRef, limit time.Duration) {
-	prev := m.previousState(appID, server)
+func (m *Manager) watch(ctx context.Context, name, appID, server string, ref store.AppRunRef, limit time.Duration, prev string) {
 	deadline := time.Now().Add(limit + 10*time.Minute)
 	lastErr := ""
 	for {
@@ -469,8 +479,16 @@ func (m *Manager) Cancel(ctx context.Context, appID, server string) error {
 	return m.call.Call(ctx, server, http.MethodPost, "/deploys/"+t.Last.ID+"/cancel", map[string]any{}, nil)
 }
 
-// Forget removes an app's runs (and their logs) from servers, in the background.
+// Forget drops any queued deploys and removes an app's runs (and their logs) from
+// servers, in the background.
 func (m *Manager) Forget(appID string, servers []string) {
+	m.mu.Lock()
+	for _, s := range servers {
+		if j := m.jobs[key(appID, s)]; j != nil {
+			j.next = nil
+		}
+	}
+	m.mu.Unlock()
 	for _, s := range servers {
 		go func() {
 			ctx, cancel := context.WithTimeout(m.bg, time.Minute)
@@ -480,6 +498,18 @@ func (m *Manager) Forget(appID string, servers []string) {
 			}
 		}()
 	}
+}
+
+// DropServer cancels any queued deploys targeting a server that was removed from the core.
+func (m *Manager) DropServer(server string) {
+	suffix := "|" + server
+	m.mu.Lock()
+	for k, j := range m.jobs {
+		if strings.HasSuffix(k, suffix) {
+			j.next = nil
+		}
+	}
+	m.mu.Unlock()
 }
 
 // Check reads the branch's tip now: it tests the app's access and pins the host key.
@@ -551,12 +581,6 @@ func (m *Manager) Webhook(appID string, h http.Header, body []byte) (int, string
 	if push.Deleted {
 		return http.StatusOK, "ignored: the branch was deleted"
 	}
-	_ = m.st.Update(func(s *store.State) error {
-		if x := s.App(appID); x != nil {
-			x.Head, x.HeadSeen = push.After, time.Now()
-		}
-		return nil
-	})
 	targets := autoTargets(a)
 	if len(targets) == 0 {
 		return http.StatusOK, "no server deploys this app automatically: turn on auto-deploy for a server in the app's settings"

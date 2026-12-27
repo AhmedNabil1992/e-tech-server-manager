@@ -254,6 +254,10 @@ func (s *Node) postDomain(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if err := s.ng.CheckTarget(r.Context(), d); err != nil {
+		httpx.WriteFail(w, err)
+		return
+	}
 	if err := s.st.Update(func(st *store.State) error {
 		if err := checkUnique(st, &d); err != nil {
 			return err
@@ -307,6 +311,16 @@ func (s *Node) putDomain(w http.ResponseWriter, r *http.Request) {
 		return nil
 	}); err != nil {
 		httpx.WriteErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := s.ng.CheckTarget(r.Context(), next); err != nil {
+		_ = s.st.Update(func(st *store.State) error {
+			if d := st.Domain(id); d != nil {
+				*d = old
+			}
+			return nil
+		})
+		httpx.WriteFail(w, err)
 		return
 	}
 	if err := s.applyNginx(r.Context()); err != nil {

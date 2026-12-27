@@ -157,6 +157,31 @@ func TestCoreRelaysAgentAlerts(t *testing.T) {
 		t.Fatalf("new thresholds not pushed: %d %+v", pushes, pushed)
 	}
 
+	// Simulate an agent reset (new self-signed certificate): the core re-pairs and
+	// must push alert thresholds again to the fresh agent.
+	freshStore, _ := store.Open(filepath.Join(dir, "agent-fresh.json"))
+	if err := as.LoadCert(freshStore); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	ln.Close()
+	ln.closeConns()
+	raw2, _ := net.Listen("tcp", "127.0.0.1:0")
+	ln = &trackingListener{Listener: raw2}
+	_ = cst.Update(func(s *store.State) error {
+		s.Server(a.ID).Port = ln.Addr().(*net.TCPAddr).Port
+		return nil
+	})
+	ctx, cancel = context.WithCancel(context.Background())
+	go as.Serve(ctx, ln)
+	core.pollAll(context.Background())
+	mu.Lock()
+	gotPushes := pushes
+	mu.Unlock()
+	if gotPushes != 3 {
+		t.Fatalf("thresholds not re-pushed after agent re-pair: pushes=%d, want 3", gotPushes)
+	}
+
 	// The agent stops answering: an alert once it has been down for ForMinutes.
 	// cancel only starts the agent's shutdown in the background; until it closes the
 	// idle keep-alive connection the core could reuse it and still see the agent

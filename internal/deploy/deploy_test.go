@@ -820,4 +820,173 @@ func TestEncryptedFetchAndNoCredentialsForCommand(t *testing.T) {
 	if unset < strings.Index(runScript, "git submodule update") || unset > strings.Index(runScript, "/mg-deploy/command.sh") {
 		t.Error("git's credentials must be unset after the last fetch and before the command")
 	}
+	if !strings.Contains(runScript, "[ -L .git ]") {
+		t.Error("runScript must handle broken .git symlinks")
+	}
+	if !strings.Contains(runScript, `git remote set-url origin "$MG_REPO" 2>/dev/null || git remote add origin "$MG_REPO"`) {
+		t.Error("runScript must fall back to git remote add when origin is absent")
+	}
+}
+
+// TestManagerRecoveryNotification verifies that a manual deploy succeeding after a
+// failed deploy sends a recovery notification, while consecutive manual successes do not.
+func TestManagerRecoveryNotification(t *testing.T) {
+	watchEvery = 20 * time.Millisecond
+	tipWait = 5 * time.Millisecond
+	repo, _ := fakeGit(t, shaA)
+	st, err := store.Open(filepath.Join(t.TempDir(), "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := store.App{ID: "rec12345", Name: "api", Repo: repo, Branch: "master", Auth: "none",
+		Dir: "/opt/apps/api", Command: DefaultCommand, TimeoutMin: 5,
+		Targets: []store.AppTarget{{Server: "local", Auto: false}}}
+	_ = st.Update(func(s *store.State) error { s.Apps = []store.App{app}; return nil })
+	fs := &fakeServers{runs: map[string]*Run{}}
+	var mu sync.Mutex
+	var notes []string
+	ctx, cancel := context.WithCancel(context.Background())
+	m := NewManager(ctx, st, fs, func(server, msg string, ok bool) {
+		mu.Lock()
+		notes = append(notes, fmt.Sprintf("%v:%s", ok, msg))
+		mu.Unlock()
+	})
+	t.Cleanup(func() {
+		cancel()
+		waitFor(t, "manager stop", func() bool {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			return len(m.jobs) == 0
+		})
+	})
+
+	// 1. Manual deploy fails -> failure alert.
+	if _, err := m.Deploy("rec12345", []string{"local"}, shaA, "manual", "admin"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "first deploy", func() bool { return len(fs.specs()) == 1 })
+	fs.finish(StateFailed)
+	waitFor(t, "failure recorded", func() bool {
+		snap := st.Snapshot()
+		l := snap.App("rec12345").Target("local").Last
+		return l != nil && l.State == StateFailed
+	})
+
+	// 2. Manual deploy succeeds -> recovery notification must fire.
+	if _, err := m.Deploy("rec12345", []string{"local"}, shaA, "manual", "admin"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "second deploy", func() bool { return len(fs.specs()) == 2 })
+	fs.finish(StateSucceeded)
+	waitFor(t, "recovery recorded", func() bool {
+		snap := st.Snapshot()
+		l := snap.App("rec12345").Target("local").Last
+		return l != nil && l.State == StateSucceeded
+	})
+
+	// 3. Another manual deploy succeeds -> no extra notification.
+	if _, err := m.Deploy("rec12345", []string{"local"}, shaA, "manual", "admin"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "third deploy", func() bool { return len(fs.specs()) == 3 })
+	fs.finish(StateSucceeded)
+	waitFor(t, "third deploy finished", func() bool {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		return len(m.jobs) == 0
+	})
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(notes) != 2 || !strings.HasPrefix(notes[0], "false:") || !strings.HasPrefix(notes[1], "true:Deployed api") {
+		t.Fatalf("notifications = %q, want [failure, recovery]", notes)
+	}
+}
+
+// TestWebhookReplayDoesNotRegressHead ensures a replayed webhook naming an old commit
+// never overwrites app.Head with that old commit and therefore does not trigger a
+// duplicate deploy on the next poll cycle.
+func TestWebhookReplayDoesNotRegressHead(t *testing.T) {
+	watchEvery = 20 * time.Millisecond
+	tipWait = 5 * time.Millisecond
+	repo, _ := fakeGit(t, shaB)
+	st, err := store.Open(filepath.Join(t.TempDir(), "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := store.App{ID: "rep12345", Name: "site", Repo: repo, Branch: "master", Auth: "none",
+		Dir: "/opt/apps/site", Command: DefaultCommand, TimeoutMin: 5, WebhookSecret: "s3cret",
+		Poll: true, PollMinutes: 1, Head: shaB,
+		Targets: []store.AppTarget{{Server: "local", Auto: true}}}
+	_ = st.Update(func(s *store.State) error { s.Apps = []store.App{app}; return nil })
+	fs := &fakeServers{runs: map[string]*Run{}}
+	m := newTestManager(t, st, fs)
+
+	old := `{"ref":"refs/heads/master","after":"` + shaA + `"}`
+	h := http.Header{}
+	h.Set("X-GitHub-Event", "push")
+	h.Set("X-Hub-Signature-256", sign("s3cret", old))
+	if code, msg := m.Webhook("rep12345", h, []byte(old)); code != http.StatusAccepted {
+		t.Fatalf("%d %s", code, msg)
+	}
+	waitFor(t, "replay deploy", func() bool { return len(fs.specs()) == 1 })
+	fs.finish(StateSucceeded)
+	waitFor(t, "replay deploy finished", func() bool {
+		snap := st.Snapshot()
+		l := snap.App("rep12345").Target("local").Last
+		return l != nil && l.State == StateSucceeded
+	})
+	snap := st.Snapshot()
+	if head := snap.App("rep12345").Head; head != shaB {
+		t.Fatalf("Head regressed to %q, want %q", head, shaB)
+	}
+	m.poll(context.Background(), "rep12345")
+	time.Sleep(50 * time.Millisecond)
+	if len(fs.specs()) != 1 {
+		t.Fatalf("poll triggered an extra deploy after webhook replay: %d specs", len(fs.specs()))
+	}
+}
+
+func TestDropServerClearsQueue(t *testing.T) {
+	m := NewManager(context.Background(), nil, nil, nil)
+	m.jobs[key("app1", "srv1")] = &job{next: &request{Commit: shaA}}
+	m.jobs[key("app2", "srv1")] = &job{next: &request{Commit: shaB}}
+	m.jobs[key("app1", "srv2")] = &job{next: &request{Commit: shaA}}
+
+	m.DropServer("srv1")
+	if m.Queued("app1", "srv1") != "" || m.Queued("app2", "srv1") != "" {
+		t.Fatal("queued deploys for removed server were not cleared")
+	}
+	if m.Queued("app1", "srv2") != shaA {
+		t.Fatal("queued deploy for another server was affected")
+	}
+}
+
+// TestManualDeployKeepsPolledCommit ensures deploying by hand to one server does not
+// mark the commit as seen, so the poller still deploys it to the auto servers.
+func TestManualDeployKeepsPolledCommit(t *testing.T) {
+	watchEvery = 20 * time.Millisecond
+	repo, setTip := fakeGit(t, shaA)
+	st, err := store.Open(filepath.Join(t.TempDir(), "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := store.App{ID: "man12345", Name: "api", Repo: repo, Branch: "master", Auth: "none",
+		Dir: "/opt/apps/api", Command: DefaultCommand, TimeoutMin: 5, Poll: true, PollMinutes: 1,
+		Targets: []store.AppTarget{{Server: "prod", Auto: true}, {Server: "staging"}}}
+	_ = st.Update(func(s *store.State) error { s.Apps = []store.App{app}; return nil })
+	fs := &fakeServers{runs: map[string]*Run{}}
+	m := newTestManager(t, st, fs)
+
+	m.poll(context.Background(), "man12345")
+	setTip(shaB)
+	if _, err := m.Deploy("man12345", []string{"staging"}, "", "manual", "me"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the manual deploy", func() bool { return len(fs.specs()) == 1 })
+	m.poll(context.Background(), "man12345")
+	waitFor(t, "the polled deploy", func() bool { return len(fs.specs()) == 2 })
+	if s := fs.specs()[1]; s.Server != "prod" || s.Commit != shaB || s.Trigger != "poll" {
+		t.Fatalf("spec %+v", s)
+	}
 }

@@ -230,11 +230,9 @@ func (r *Runner) Get(ctx context.Context, id string) (*Run, error) {
 		return run, nil
 	}
 	run.Finished = parseTime(c.State.FinishedAt)
-	head, tail := r.logLines(ctx, c.ID)
-	for _, line := range head {
-		if sha, ok := strings.CutPrefix(line, CommitPrefix); ok && isSHA(strings.TrimSpace(sha)) {
-			run.Commit = strings.TrimSpace(sha)
-		}
+	commit, tail := r.logLines(ctx, c.ID)
+	if commit != "" {
+		run.Commit = commit
 	}
 	if len(tail) > 0 {
 		run.Message = strings.TrimPrefix(tail[len(tail)-1], "==> ")
@@ -273,30 +271,37 @@ func (r *Runner) Get(ctx context.Context, id string) (*Run, error) {
 	return run, nil
 }
 
-// logLines returns the first lines of a finished run's log (where it names the commit)
-// and its last non-empty lines.
-func (r *Runner) logLines(ctx context.Context, cid string) (head, tail []string) {
+// logLines scans a finished run's log for the commit the runner checked out (before
+// the user's deploy command runs) and returns its last non-empty lines.
+func (r *Runner) logLines(ctx context.Context, cid string) (commit string, tail []string) {
 	rc, err := r.dc.Logs(ctx, cid, 100000, false, false)
 	if err != nil {
-		return nil, nil
+		return "", nil
 	}
 	defer rc.Close()
 	sc := bufio.NewScanner(io.LimitReader(rc, 16<<20))
 	sc.Buffer(make([]byte, 64<<10), 1<<20)
+	inCommand := false
 	for sc.Scan() {
 		line := strings.TrimSpace(stripANSI(sc.Text()))
 		if line == "" {
 			continue
 		}
-		if len(head) < 40 {
-			head = append(head, line)
+		if !inCommand {
+			if line == "==> Running the deploy command" {
+				inCommand = true
+			} else if commit == "" {
+				if sha, ok := strings.CutPrefix(line, CommitPrefix); ok && isSHA(strings.TrimSpace(sha)) {
+					commit = strings.TrimSpace(sha)
+				}
+			}
 		}
 		tail = append(tail, line)
 		if len(tail) > 5 {
 			tail = tail[1:]
 		}
 	}
-	return head, tail
+	return commit, tail
 }
 
 func stripANSI(s string) string {

@@ -20,15 +20,20 @@ import (
 type Allowlist struct {
 	fixed    []netip.Prefix
 	names    []string
+	rmu      sync.Mutex
+	byName   map[string][]netip.Addr
 	resolved atomic.Pointer[[]netip.Addr]
 	lookup   func(ctx context.Context, host string) ([]netip.Addr, error)
 }
 
 // NewAllowlist parses entries: an IP, a CIDR, or a host name.
 func NewAllowlist(entries []string) (*Allowlist, error) {
-	a := &Allowlist{lookup: func(ctx context.Context, host string) ([]netip.Addr, error) {
-		return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
-	}}
+	a := &Allowlist{
+		byName: map[string][]netip.Addr{},
+		lookup: func(ctx context.Context, host string) ([]netip.Addr, error) {
+			return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+		},
+	}
 	for _, e := range entries {
 		e = strings.TrimSpace(e)
 		if e == "" {
@@ -75,24 +80,31 @@ func (a *Allowlist) Refresh(ctx context.Context) {
 	if len(a.names) == 0 {
 		return
 	}
-	old := *a.resolved.Load()
-	var next []netip.Addr
-	failed := false
+	a.rmu.Lock()
+	defer a.rmu.Unlock()
 	for _, n := range a.names {
 		lctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		addrs, err := a.lookup(lctx, n)
 		cancel()
 		if err != nil {
 			log.Printf("agent: cannot resolve allowed host %s: %v", n, err)
-			failed = true
 			continue
 		}
+		clean := make([]netip.Addr, 0, len(addrs))
 		for _, ad := range addrs {
-			next = append(next, ad.Unmap())
+			clean = append(clean, ad.Unmap())
 		}
+		a.byName[n] = clean
 	}
-	if failed {
-		next = append(next, old...)
+	seen := map[netip.Addr]bool{}
+	var next []netip.Addr
+	for _, n := range a.names {
+		for _, ad := range a.byName[n] {
+			if !seen[ad] {
+				seen[ad] = true
+				next = append(next, ad)
+			}
+		}
 	}
 	a.resolved.Store(&next)
 }

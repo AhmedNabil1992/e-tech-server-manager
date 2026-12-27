@@ -204,6 +204,12 @@ func (m *Manager) issue(ctx context.Context, d store.Domain, skipProbe bool) err
 	if err != nil {
 		return err
 	}
+	// If the domain was removed or its primary name changed while Let's Encrypt was
+	// validating it, do not write orphaned certificate files back to disk.
+	snap := m.st.Snapshot()
+	if cur := snap.Domain(d.ID); cur == nil || cur.Primary() != d.Primary() {
+		return nil
+	}
 	if err := m.write(d.Primary(), ders, key); err != nil {
 		return err
 	}

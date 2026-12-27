@@ -203,6 +203,11 @@ func (s *Server) putServer(w http.ResponseWriter, r *http.Request, _ store.User)
 		if a == nil {
 			return errors.New("server not found")
 		}
+		for _, o := range st.Servers {
+			if o.ID != id && o.Address == addr && o.Port == in.Port {
+				return fmt.Errorf("%s:%d is already added as %s", addr, in.Port, o.Name)
+			}
+		}
 		a.Name, a.Address, a.Port = name, addr, in.Port
 		return nil
 	}); err != nil {
@@ -261,5 +266,6 @@ func (s *Server) deleteServer(w http.ResponseWriter, r *http.Request, _ store.Us
 		return
 	}
 	s.fleet.Changed(id)
+	s.apps.DropServer(id)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
