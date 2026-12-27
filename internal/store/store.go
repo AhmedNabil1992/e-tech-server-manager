@@ -145,6 +145,7 @@ type AppTarget struct {
 	Server   string     `json:"server"`             // "local" or an agent's ID
 	Auto     bool       `json:"auto"`               // deploy on every push to the branch
 	Env      []AppEnv   `json:"env,omitempty"`      // this server's own: added to App.Env, replacing a variable of the same name
+	EnvFile  string     `json:"envFile,omitempty"`  // this server's own .env: replaces App.EnvFile here when set
 	Deployed string     `json:"deployed,omitempty"` // commit of the last successful deploy
 	At       time.Time  `json:"at,omitzero"`
 	Last     *AppRunRef `json:"last,omitempty"`

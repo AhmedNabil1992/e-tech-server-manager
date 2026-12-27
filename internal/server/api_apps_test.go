@@ -44,13 +44,14 @@ func TestAppEnvSecrets(t *testing.T) {
 		{Name: "OLD", Value: "", Secret: false},  // no longer secret: not revealed, cleared
 		{Name: "NEW", Value: "fresh", Secret: true},
 	}}
-	in.Targets = append(in.Targets, struct {
-		Server string     `json:"server"`
-		Auto   bool       `json:"auto"`
-		Env    []envInput `json:"env"`
-	}{Server: fleet.LocalID, Env: []envInput{{Name: "TOKEN", Secret: true}, {Name: "EXTRA", Value: "y"}}})
+	in.EnvFile = "A=app\n"
+	in.Targets = append(in.Targets, targetInput{Server: fleet.LocalID, EnvFile: "A=local\n",
+		Env: []envInput{{Name: "TOKEN", Secret: true}, {Name: "EXTRA", Value: "y"}}})
 	if err := in.apply(a); err != nil {
 		t.Fatal(err)
+	}
+	if got := deploy.EnvFileFor(a, fleet.LocalID); got != "A=local\n" {
+		t.Errorf("the server's own .env is not used: %q", got)
 	}
 	want := map[string]string{"PUBLIC": "2", "TOKEN": "s3cret", "OLD": "", "NEW": "fresh"}
 	if len(a.Env) != len(want) {
@@ -81,11 +82,7 @@ func TestAppCopy(t *testing.T) {
 		Env: []store.AppEnv{{Name: "KEY", Value: "s3cret", Secret: true}},
 		Targets: []store.AppTarget{{Server: fleet.LocalID, Deployed: "abc", Env: []store.AppEnv{{Name: "HERE", Value: "x", Secret: true}}}}}
 	in := appInput{Name: "copy", Repo: src.Repo, Auth: "token", Env: []envInput{{Name: "KEY", Secret: true}}}
-	in.Targets = append(in.Targets, struct {
-		Server string     `json:"server"`
-		Auto   bool       `json:"auto"`
-		Env    []envInput `json:"env"`
-	}{Server: fleet.LocalID, Env: []envInput{{Name: "HERE", Secret: true}}})
+	in.Targets = append(in.Targets, targetInput{Server: fleet.LocalID, Env: []envInput{{Name: "HERE", Secret: true}}})
 	a := &store.App{}
 	seedCopy(a, src, in.Repo)
 	if err := in.apply(a); err != nil {

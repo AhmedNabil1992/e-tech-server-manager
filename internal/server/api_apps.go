@@ -217,12 +217,15 @@ type appInput struct {
 	ClearKnownHosts bool       `json:"clearKnownHosts"`
 	// CopyFrom, on a new app, names the app it duplicates: what the panel never gets
 	// back (the token, secret values, the deploy key) is taken from that app.
-	CopyFrom string `json:"copyFrom"`
-	Targets  []struct {
-		Server string     `json:"server"`
-		Auto   bool       `json:"auto"`
-		Env    []envInput `json:"env"` // this server's own variables
-	} `json:"targets"`
+	CopyFrom string        `json:"copyFrom"`
+	Targets  []targetInput `json:"targets"`
+}
+
+type targetInput struct {
+	Server  string     `json:"server"`
+	Auto    bool       `json:"auto"`
+	Env     []envInput `json:"env"`     // this server's own variables
+	EnvFile string     `json:"envFile"` // this server's own .env; empty uses the app's
 }
 
 type envInput struct {
@@ -329,6 +332,9 @@ func (in *appInput) check(snap *store.State, self string) error {
 	}
 	seen := map[string]bool{}
 	for _, t := range in.Targets {
+		if len(t.EnvFile) > 64<<10 {
+			return fmt.Errorf("the .env file of %s can be at most 64 KB", serverName(snap, t.Server))
+		}
 		if seen[t.Server] {
 			return errors.New("a server is listed twice")
 		}
@@ -388,7 +394,7 @@ func (in *appInput) apply(a *store.App) error {
 		if old := a.Target(t.Server); old != nil {
 			nt = *old
 		}
-		nt.Auto = t.Auto
+		nt.Auto, nt.EnvFile = t.Auto, t.EnvFile
 		nt.Env = applyEnv(nt.Env, t.Env)
 		// What one deploy gets, the app's and the server's together, must fit too.
 		if err := deploy.CheckEnv(deploy.MergeEnv(deploy.EnvVars(a.Env), deploy.EnvVars(nt.Env))); err != nil {
