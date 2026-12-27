@@ -197,6 +197,16 @@ button.icon { width: 30px; padding: 0; }
 button.icon.sm { width: 26px; }
 button svg { width: 15px; height: 15px; }
 
+/* the on/off switch: a button with role="switch" and aria-checked */
+button.switch { height: 28px; padding: 0 8px 0 4px; gap: 8px; border-color: transparent; background: transparent; font-weight: 500; font-size: 12.5px; color: var(--text-2); justify-content: flex-start; }
+button.switch:hover { background: var(--hover); }
+button.switch[aria-checked="true"] { color: var(--text); }
+.switch-track { position: relative; width: 30px; height: 18px; border-radius: 9px; background: var(--border-strong); flex: none; transition: background-color 120ms ease-out; }
+.switch-thumb { position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.35); transition: transform 120ms ease-out; }
+button.switch[aria-checked="true"] .switch-track { background: var(--good); }
+button.switch[aria-checked="true"] .switch-thumb { transform: translateX(12px); }
+@media (prefers-reduced-motion: reduce) { .switch-track, .switch-thumb { transition: none; } }
+
 .seg { display: inline-flex; border: 1px solid var(--border-strong); border-radius: 6px; padding: 2px; gap: 2px; }
 .seg button { height: 26px; border: 0; background: transparent; color: var(--text-2); padding: 0 10px; border-radius: 4px; }
 .seg button[aria-pressed="true"] { background: var(--raised); color: var(--text); }

@@ -579,7 +579,17 @@ func (m *Manager) Check(ctx context.Context, appID string) (string, error) {
 
 // ---- triggers -------------------------------------------------------------------------
 
+// autoTargets lists the targets a push or a new commit deploys to: none while the
+// app's auto-deploy is paused.
 func autoTargets(a *store.App) []string {
+	if a.AutoPaused {
+		return nil
+	}
+	return autoTargetsSet(a)
+}
+
+// autoTargetsSet lists the targets set to deploy on push, paused or not.
+func autoTargetsSet(a *store.App) []string {
 	var out []string
 	for _, t := range a.Targets {
 		if t.Auto {
@@ -617,6 +627,9 @@ func (m *Manager) Webhook(appID string, h http.Header, body []byte) (int, string
 	}
 	if push.Deleted {
 		return http.StatusOK, "ignored: the branch was deleted"
+	}
+	if a.AutoPaused {
+		return http.StatusOK, "ignored: auto-deploy is turned off for this app; turn it on in the panel, or use Deploy"
 	}
 	targets := autoTargets(a)
 	if len(targets) == 0 {
@@ -693,7 +706,9 @@ func (m *Manager) Run(ctx context.Context) {
 		for i := range snap.Apps {
 			a := &snap.Apps[i]
 			every := time.Duration(max(a.PollMinutes, 1)) * time.Minute
-			if !a.Poll || len(autoTargets(a)) == 0 || time.Since(a.Polled) < every {
+			// A paused app is still polled, so its tip stays known: turning auto-deploy
+			// back on then deploys only what is pushed after that.
+			if !a.Poll || len(autoTargetsSet(a)) == 0 || time.Since(a.Polled) < every {
 				continue
 			}
 			m.mu.Lock()
@@ -743,7 +758,17 @@ func (m *Manager) poll(ctx context.Context, appID string) {
 	if err != nil || old == "" || old == head {
 		return // the first look only records where the branch is
 	}
-	if n, err := m.Deploy(appID, autoTargets(a), head, "poll", "polling"); err == nil {
+	// Read again: auto-deploy may have been paused while the git host answered. An
+	// empty list would mean every target, so none is no deploy.
+	snap = m.st.Snapshot()
+	if a = snap.App(appID); a == nil {
+		return
+	}
+	targets := autoTargets(a)
+	if len(targets) == 0 {
+		return
+	}
+	if n, err := m.Deploy(appID, targets, head, "poll", "polling"); err == nil {
 		log.Printf("deploy: %s: %s moved to %s, deploying to %d server(s)", a.Name, a.Branch, short(head), n)
 	}
 }

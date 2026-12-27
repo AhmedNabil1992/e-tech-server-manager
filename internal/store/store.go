@@ -124,6 +124,7 @@ type App struct {
 	LegacyTimeout int    `json:"timeoutMin,omitempty"`
 
 	WebhookSecret string    `json:"webhookSecret"`
+	AutoPaused    bool      `json:"autoPaused,omitempty"` // auto-deploy off for the whole app: no push or polled commit deploys it
 	Poll          bool      `json:"poll"`
 	PollMinutes   int       `json:"pollMinutes"`
 	Head          string    `json:"head,omitempty"` // last commit seen on Branch

@@ -43,12 +43,39 @@ function serverTag(a, t) {
   const [kind, text] = targetState(t);
   const behind = kind === "good" && a.head && liveCommit(t) && liveCommit(t) !== a.head;
   const note = kind !== "good" ? text.replace(/ yet$/, "") : behind ? short(liveCommit(t)) : "";
-  const tip = [label(a, t), t.dir, text, t.auto ? "Deploys on every push" : "Deploys by hand",
+  const tip = [label(a, t), t.dir, text, t.auto ? (a.autoDeploy ? "Deploys on every push" : "Deploys on push, but auto-deploy is off for the app") : "Deploys by hand",
     t.last?.state === "failed" ? t.last.message : ""].filter(Boolean).join("\n");
   return h("span", { class: `srv-tag ${kind}${behind ? " behind" : ""}`, title: tip },
     h("span", {}, label(a, t)),
     note ? h("span", { class: "srv-note" }, note) : null,
     t.auto ? null : h("span", { class: "srv-note" }, "manual"));
+}
+
+// autoSwitch is the app-wide auto-deploy switch. Off, no push or new commit deploys the
+// app anywhere; each server keeps its own "deploy on every push", which applies again
+// once it is back on. With no server set to deploy on push there is nothing to switch.
+function autoSwitch(a, done) {
+  const set = a.targets.filter(t => t.auto).length;
+  const on = a.autoDeploy && set > 0;
+  const title = !set ? (a.targets.length ? "No server deploys on push: turn it on for a server with Edit" : "Add a server first")
+    : on ? `Pushes to ${a.branch} deploy to ${set} server${set > 1 ? "s" : ""}. Click to turn off.`
+    : "Auto-deploy is off: pushes deploy nothing. Click to turn on.";
+  const btn = h("button", { type: "button", class: "switch", role: "switch", "aria-checked": String(on), title,
+    "aria-label": `Auto-deploy ${a.name}`, disabled: set ? null : true },
+    h("span", { class: "switch-track", "aria-hidden": "true" }, h("span", { class: "switch-thumb" })),
+    h("span", { class: "switch-text" }, on ? "Auto-deploy on" : "Auto-deploy off"));
+  btn.onclick = () => busy(btn, async () => {
+    const next = !a.autoDeploy;
+    try {
+      const r = await api.post(`/api/apps/${encodeURIComponent(a.id)}/auto`, { on: next });
+      Object.assign(a, r);
+      btn.setAttribute("aria-checked", String(next));
+      btn.lastChild.textContent = next ? "Auto-deploy on" : "Auto-deploy off";
+      toast(next ? `Auto-deploy on for ${a.name}` : `Auto-deploy off for ${a.name}: pushes deploy nothing`);
+    } catch (e) { fail(e); }
+    done?.();
+  });
+  return btn;
 }
 
 // targetsSummary sums up where an app's targets stand, in a few words.
@@ -137,10 +164,10 @@ function appList(root, app) {
           failing.length ? h("div", { class: "error-text small" },
             `${label(a, failing[0])}: ${failing[0].last.message || "the deploy failed"}`, failing.length > 1 ? ` (and ${failing.length - 1} more)` : "") : null)
           : h("a", { href: appHref(a.id), class: "muted" }, "No servers yet: add one")),
-        h("td", {}, auto ? h("div", { class: "stack small" },
-          h("div", {}, "Webhook on push"),
-          a.poll ? h("div", {}, `Polling every ${a.pollMinutes} min`) : null,
-          a.pollError ? h("div", { class: "error-text" }, a.pollError) : null) : h("span", { class: "muted" }, "By hand only")),
+        h("td", {}, h("div", { class: "stack small" }, autoSwitch(a, load),
+          auto ? h("div", { class: a.autoDeploy ? "" : "muted" }, a.autoDeploy ? "" : "Paused: ", "webhook on push",
+            a.poll ? `, polling every ${a.pollMinutes} min` : "") : h("span", { class: "muted" }, "By hand only"),
+          auto && a.pollError ? h("div", { class: "error-text" }, a.pollError) : null)),
         h("td", {}, h("div", { class: "actions" },
           h("button", { class: "ghost sm", type: "button", disabled: a.targets.length ? null : true, "aria-label": `Deploy ${a.name} to all its servers`,
             onclick: e => busy(e.currentTarget, () => deployNow(a, null, load)) }, "Deploy"),
@@ -220,6 +247,7 @@ function appPage(root, app, id) {
 
   function renderHead() {
     headActions.replaceChildren(...[
+      autoSwitch(a, reload),
       a.targets.length ? h("button", { class: "primary", type: "button", onclick: e => busy(e.currentTarget, () => deployNow(a, null, reload)) }, "Deploy to all") : null,
       h("button", { type: "button", onclick: () => editApp(a, app, reload) }, icon("edit"), "Settings"),
       h("button", { type: "button", onclick: () => editApp(a, app, c => { location.hash = appHref(c.id); }, true) }, icon("copy"), "Duplicate"),
@@ -248,7 +276,7 @@ function appPage(root, app, id) {
     const act = (text, fn, cls, aria) => h("button", { class: "ghost sm " + (cls || ""), type: "button", "aria-label": aria || null, onclick: e => busy(e.currentTarget, fn) }, text);
     const rows = a.targets.map(t => {
       const lbl = label(a, t);
-      const extras = [t.auto ? "deploys on every push" : "deploys by hand",
+      const extras = [t.auto ? (a.autoDeploy ? "deploys on every push" : "deploys on push (paused for the app)") : "deploys by hand",
         t.env?.length ? `${t.env.length} variable${t.env.length > 1 ? "s" : ""}` : "", t.envFile ? ".env" : "",
         t.command !== DEFAULT_COMMAND ? "own command" : ""].filter(Boolean).join(" · ");
       return h("tr", {},

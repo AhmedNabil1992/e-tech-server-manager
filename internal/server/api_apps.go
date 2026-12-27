@@ -123,6 +123,7 @@ type appView struct {
 	Env           []envView    `json:"env"` // shared by every target
 	WebhookPath   string       `json:"webhookPath"`
 	WebhookSecret string       `json:"webhookSecret"`
+	AutoDeploy    bool         `json:"autoDeploy"`
 	Poll          bool         `json:"poll"`
 	PollMinutes   int          `json:"pollMinutes"`
 	Head          string       `json:"head,omitempty"`
@@ -160,7 +161,7 @@ func envViews(list []store.AppEnv) []envView {
 func (s *Server) appView(snap *store.State, a store.App) appView {
 	v := appView{ID: a.ID, Name: a.Name, Repo: a.Repo, Branch: a.Branch, Auth: a.Auth, KeyPub: a.KeyPub,
 		HasToken: a.Token != "", KnownHosts: a.KnownHosts, WebhookPath: "/hooks/" + a.ID, WebhookSecret: a.WebhookSecret,
-		Poll: a.Poll, PollMinutes: a.PollMinutes, Head: a.Head, HeadSeen: a.HeadSeen, PollError: a.PollError, Polled: a.Polled,
+		AutoDeploy: !a.AutoPaused, Poll: a.Poll, PollMinutes: a.PollMinutes, Head: a.Head, HeadSeen: a.HeadSeen, PollError: a.PollError, Polled: a.Polled,
 		Created: a.Created, Updated: a.Updated, Targets: []targetView{}, Env: envViews(a.Env)}
 	for _, t := range a.Targets {
 		tv := targetView{AppTarget: t, Env: envViews(t.Env), Queued: s.apps.Queued(a.ID, t.ID)}
@@ -700,6 +701,38 @@ func (s *Server) postAppSecret(w http.ResponseWriter, r *http.Request, u store.U
 		return
 	}
 	log.Printf("deploy: %s made a new webhook secret for app %s", u.Name, id)
+	snap := s.st.Snapshot()
+	writeJSON(w, http.StatusOK, s.appView(&snap, *snap.App(id)))
+}
+
+// postAppAuto turns the app's auto-deploy on or off, for all of its targets at once.
+// Each target keeps its own setting, which applies again once it is back on.
+func (s *Server) postAppAuto(w http.ResponseWriter, r *http.Request, u store.User) {
+	id := r.PathValue("id")
+	var in struct {
+		On *bool `json:"on"`
+	}
+	if err := readJSON(r, &in); err != nil || in.On == nil {
+		writeErr(w, http.StatusBadRequest, `send {"on": true} or {"on": false}`)
+		return
+	}
+	name := ""
+	if err := s.st.Update(func(st *store.State) error {
+		a := st.App(id)
+		if a == nil {
+			return errors.New("app not found")
+		}
+		a.AutoPaused, a.Updated, name = !*in.On, time.Now(), a.Name
+		return nil
+	}); err != nil {
+		writeErr(w, http.StatusNotFound, err.Error())
+		return
+	}
+	state := "off"
+	if *in.On {
+		state = "on"
+	}
+	log.Printf("deploy: %s turned auto-deploy %s for app %s", u.Name, state, name)
 	snap := s.st.Snapshot()
 	writeJSON(w, http.StatusOK, s.appView(&snap, *snap.App(id)))
 }

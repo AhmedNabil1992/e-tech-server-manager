@@ -30,6 +30,7 @@ func (s *Server) routes(m *http.ServeMux) {
 	m.HandleFunc("DELETE /api/apps/{id}", s.authed(s.deleteApp))
 	m.HandleFunc("POST /api/apps/{id}/key", s.authed(s.postAppKey))
 	m.HandleFunc("POST /api/apps/{id}/secret", s.authed(s.postAppSecret))
+	m.HandleFunc("POST /api/apps/{id}/auto", s.authed(s.postAppAuto))
 	m.HandleFunc("POST /api/apps/{id}/check", s.authed(s.postAppCheck))
 	m.HandleFunc("POST /api/apps/{id}/deploy", s.authed(s.postAppDeploy))
 	m.HandleFunc("POST /api/apps/{id}/cancel", s.authed(s.postAppCancel))

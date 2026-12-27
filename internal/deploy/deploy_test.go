@@ -1055,3 +1055,55 @@ func TestManualDeployKeepsPolledCommit(t *testing.T) {
 		t.Fatalf("spec %+v", s)
 	}
 }
+
+// TestAutoPaused: with the app's auto-deploy off, neither a push nor a new commit
+// found by polling deploys anything, while polling still follows the branch, so
+// turning it back on deploys only what is pushed after that.
+func TestAutoPaused(t *testing.T) {
+	const shaC = "3333333333333333333333333333333333333333"
+	watchEvery = 20 * time.Millisecond
+	tipWait = 5 * time.Millisecond
+	repo, setTip := fakeGit(t, shaA)
+	st, err := store.Open(filepath.Join(t.TempDir(), "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := store.App{ID: "paus1234", Name: "site", Repo: repo, Branch: "master", Auth: "none",
+		WebhookSecret: "s3cret", Poll: true, PollMinutes: 1, AutoPaused: true,
+		Targets: []store.AppTarget{tg("local", true), tg("web2", false)}}
+	_ = st.Update(func(s *store.State) error { s.Apps = []store.App{app}; return nil })
+	fs := &fakeServers{runs: map[string]*Run{}}
+	m := newTestManager(t, st, fs)
+
+	body := `{"ref":"refs/heads/master","after":"` + shaA + `"}`
+	h := http.Header{}
+	h.Set("X-GitHub-Event", "push")
+	h.Set("X-Hub-Signature-256", sign("s3cret", body))
+	if code, msg := m.Webhook("paus1234", h, []byte(body)); code != http.StatusOK || !strings.Contains(msg, "auto-deploy is turned off") {
+		t.Fatalf("paused webhook: %d %s", code, msg)
+	}
+	m.poll(context.Background(), "paus1234")
+	setTip(shaB)
+	m.poll(context.Background(), "paus1234")
+	time.Sleep(100 * time.Millisecond)
+	if n := len(fs.specs()); n != 0 {
+		t.Fatalf("paused app deployed %d times", n)
+	}
+	if snap := st.Snapshot(); snap.App("paus1234").Head != shaB {
+		t.Fatalf("a paused app's tip is not followed: head %q", snap.App("paus1234").Head)
+	}
+
+	_ = st.Update(func(s *store.State) error { s.App("paus1234").AutoPaused = false; return nil })
+	m.poll(context.Background(), "paus1234") // the tip did not move while it was off
+	time.Sleep(100 * time.Millisecond)
+	if n := len(fs.specs()); n != 0 {
+		t.Fatalf("turning auto-deploy on deployed a commit pushed while it was off (%d deploys)", n)
+	}
+	setTip(shaC)
+	m.poll(context.Background(), "paus1234")
+	waitFor(t, "the polled deploy", func() bool { return len(fs.specs()) == 1 })
+	if s := fs.specs()[0]; s.Commit != shaC || s.Target != "local" {
+		t.Fatalf("spec %+v", s)
+	}
+	fs.finish(StateSucceeded)
+}
