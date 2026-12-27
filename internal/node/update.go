@@ -163,9 +163,15 @@ func (s *Node) update(ctx context.Context, apply bool) (state, msg, latest, help
 	} else {
 		tagged = true
 	}
+	// Drop it again only while ref still names the running image: with a newer pull
+	// already downloaded, it is the running image's only name.
 	untagPrev := func() {
-		if tagged {
-			_ = s.dc.Untag(context.WithoutCancel(ctx), prevRef)
+		if !tagged {
+			return
+		}
+		uctx := context.WithoutCancel(ctx)
+		if cur, err := s.dc.ImageInspect(uctx, ref); err == nil && cur.ID == self.Image {
+			_ = s.dc.Untag(uctx, prevRef)
 		}
 	}
 	if err := s.dc.PullImage(ctx, ref); err != nil {
@@ -174,7 +180,6 @@ func (s *Node) update(ctx context.Context, apply bool) (state, msg, latest, help
 	}
 	img, err := s.dc.ImageInspect(ctx, ref)
 	if err != nil {
-		untagPrev()
 		return "", "", "", "", fmt.Errorf("the download of %s worked, but Docker cannot find it: %v", ref, err)
 	}
 	latest = imageVersion(img)

@@ -146,3 +146,63 @@ func TestUpdateUntagsPreviousWhenUpToDate(t *testing.T) {
 		t.Fatal(":mg-previous tag was not cleaned up when already up to date")
 	}
 }
+
+// TestUpdatePullFailureKeepsPendingPrevious ensures a failed download removes
+// :mg-previous only when the image's own tag still names the running image. With an
+// update already downloaded, :mg-previous is the running image's only name.
+func TestUpdatePullFailureKeepsPendingPrevious(t *testing.T) {
+	for _, tc := range []struct {
+		name, tagged string
+		untag        bool
+	}{
+		{"nothing pending", "sha256:running", true},
+		{"update pending", "sha256:newer", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, err := os.MkdirTemp("", "dk")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { os.RemoveAll(dir) })
+			sock := filepath.Join(dir, "d.sock")
+			ln, err := net.Listen("unix", sock)
+			if err != nil {
+				t.Skipf("no unix sockets here: %v", err)
+			}
+			var mu sync.Mutex
+			untagged := false
+			srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.URL.Path == "/containers/self1/json":
+					_, _ = w.Write([]byte(`{"Id":"self1","Name":"/mg-server-gate","Image":"sha256:running","Config":{"Image":"ghcr.io/o/mg-server-gate:latest"},"Mounts":[{"Destination":"/var/run/docker.sock","Source":"/var/run/docker.sock"}]}`))
+				case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/tag"):
+					w.WriteHeader(http.StatusCreated)
+				case r.Method == http.MethodPost && r.URL.Path == "/images/create":
+					_, _ = w.Write([]byte(`{"error":"registry unreachable"}` + "\n"))
+				case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/images/"):
+					_, _ = w.Write([]byte(`{"Id":"` + tc.tagged + `"}`))
+				case r.Method == http.MethodDelete && strings.Contains(r.URL.Path, ":"+selfupdate.PreviousTag):
+					mu.Lock()
+					untagged = true
+					mu.Unlock()
+					w.WriteHeader(http.StatusOK)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			srv.Listener = ln
+			srv.Start()
+			t.Cleanup(srv.Close)
+
+			n := &Node{cfg: &config.Config{DockerSocket: "/var/run/docker.sock"}, dc: docker.New(sock), selfID: "self1"}
+			if _, _, _, _, err := n.update(context.Background(), false); err == nil {
+				t.Fatal("update: want the download error")
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if untagged != tc.untag {
+				t.Fatalf("untagged = %v, want %v", untagged, tc.untag)
+			}
+		})
+	}
+}

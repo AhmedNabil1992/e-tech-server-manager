@@ -961,3 +961,32 @@ func TestDropServerClearsQueue(t *testing.T) {
 		t.Fatal("queued deploy for another server was affected")
 	}
 }
+
+// TestManualDeployKeepsPolledCommit ensures deploying by hand to one server does not
+// mark the commit as seen, so the poller still deploys it to the auto servers.
+func TestManualDeployKeepsPolledCommit(t *testing.T) {
+	watchEvery = 20 * time.Millisecond
+	repo, setTip := fakeGit(t, shaA)
+	st, err := store.Open(filepath.Join(t.TempDir(), "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := store.App{ID: "man12345", Name: "api", Repo: repo, Branch: "master", Auth: "none",
+		Dir: "/opt/apps/api", Command: DefaultCommand, TimeoutMin: 5, Poll: true, PollMinutes: 1,
+		Targets: []store.AppTarget{{Server: "prod", Auto: true}, {Server: "staging"}}}
+	_ = st.Update(func(s *store.State) error { s.Apps = []store.App{app}; return nil })
+	fs := &fakeServers{runs: map[string]*Run{}}
+	m := newTestManager(t, st, fs)
+
+	m.poll(context.Background(), "man12345")
+	setTip(shaB)
+	if _, err := m.Deploy("man12345", []string{"staging"}, "", "manual", "me"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the manual deploy", func() bool { return len(fs.specs()) == 1 })
+	m.poll(context.Background(), "man12345")
+	waitFor(t, "the polled deploy", func() bool { return len(fs.specs()) == 2 })
+	if s := fs.specs()[1]; s.Server != "prod" || s.Commit != shaB || s.Trigger != "poll" {
+		t.Fatalf("spec %+v", s)
+	}
+}

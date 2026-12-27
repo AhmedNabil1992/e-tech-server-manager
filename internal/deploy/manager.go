@@ -271,7 +271,9 @@ func (m *Manager) once(appID, server string, req request) {
 		// Name the commit up front, so every server gets the same one. If the git host
 		// cannot be read, commit stays empty and the runner checks out the branch tip.
 		commit = m.tip(ctx, a, req.Expect)
-		if commit != "" {
+		// Only a webhook deploy, which goes to every auto server, marks the tip as seen.
+		// A manual one may skip some, and the poller must still deploy it to them.
+		if commit != "" && req.Trigger == "webhook" {
 			_ = m.st.Update(func(s *store.State) error {
 				if x := s.App(appID); x != nil {
 					x.Head, x.HeadSeen = commit, time.Now()
