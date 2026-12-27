@@ -12,6 +12,10 @@ on:
     branches: [master]
     paths-ignore:
       - '**.md'
+      - LICENSE
+      - '.github/**'
+      - 'docs/**'
+      - 'scripts/**'
     tags: ['v*']
   workflow_dispatch:
 
@@ -20,7 +24,7 @@ on:
 # proposes updates. Every image is signed with cosign (keyless: the signature names
 # this workflow), so a server can check an image came from here before running it:
 #   cosign verify ghcr.io/magdyelsayyad/mg-server-gate:latest \
-#     --certificate-identity-regexp '^https://github\.com/MagdyElsayyad/server-manager-tool/' \
+#     --certificate-identity-regexp '^https://github\.com/MagdyElsayyad/mg-server-manager/' \
 #     --certificate-oidc-issuer https://token.actions.githubusercontent.com
 permissions:
   contents: read

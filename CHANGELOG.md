@@ -1,0 +1,45 @@
+# Changelog
+
+Generated from the git history; do not edit by hand.
+
+## 2026-12-27
+
+### Added
+
+- Add a Storage page: disk use per container, biggest items, and a server cleanup ([05b2754](https://github.com/MagdyElsayyad/mg-server-manager/commit/05b2754))
+
+### Security
+
+- Harden the gate, trust Cloudflare automatically, and add app copies and a commits list ([14c10e3](https://github.com/MagdyElsayyad/mg-server-manager/commit/14c10e3))
+
+### Changed
+
+- Open source the project: MIT license, contributor docs and PR checks ([ab9e661](https://github.com/MagdyElsayyad/mg-server-manager/commit/ab9e661))
+- Update issue templates ([74b211f](https://github.com/MagdyElsayyad/mg-server-manager/commit/74b211f))
+
+## 2026-12-26
+
+### Added
+
+- Add a documentation site in docs/ ([e7cbc35](https://github.com/MagdyElsayyad/mg-server-manager/commit/e7cbc35))
+- Add environment variables to app deploys, per app and per server, and a live deploy log ([9d3c5dc](https://github.com/MagdyElsayyad/mg-server-manager/commit/9d3c5dc))
+- Add apps deployer ([bd0ef68](https://github.com/MagdyElsayyad/mg-server-manager/commit/bd0ef68))
+
+### Fixed
+
+- Let peak usage be cleared so recording starts over ([a5a1b97](https://github.com/MagdyElsayyad/mg-server-manager/commit/a5a1b97))
+
+### Changed
+
+- Drive an existing nginx container and relink it when it is recreated ([ab03555](https://github.com/MagdyElsayyad/mg-server-manager/commit/ab03555))
+
+## 2026-12-25
+
+### Added
+
+- Add a fleet dashboard comparing every server's resources ([d9f733e](https://github.com/MagdyElsayyad/mg-server-manager/commit/d9f733e))
+- Add mg-server-gate-agent: control many servers from one core ([d196f1b](https://github.com/MagdyElsayyad/mg-server-manager/commit/d196f1b))
+
+### Changed
+
+- Peak times, alerts updates ([6105542](https://github.com/MagdyElsayyad/mg-server-manager/commit/6105542))
