@@ -185,10 +185,6 @@ li > ul { margin: 4px 0 6px; }
 .copy:hover { background: var(--hover); color: var(--text); border-color: var(--border); }
 .copy svg { width: 13px; height: 13px; }
 .copy.done { color: var(--good); }
-.tabs { display: flex; gap: 2px; }
-.tabs button { height: 26px; padding: 0 10px; border: 0; border-radius: 5px; background: transparent; color: var(--text-2); font: 12px var(--mono); cursor: pointer; }
-.tabs button[aria-selected="true"] { background: var(--raised); color: var(--text); }
-.tabpanel[hidden] { display: none; }
 pre.diagram { margin: 12px 0 18px; padding: 18px 20px; background: var(--code-bg); border: 1px solid var(--border); border-radius: var(--r); overflow-x: auto; font-size: 12.8px; line-height: 1.55; color: var(--text); }
 
 /* tables */
@@ -209,10 +205,6 @@ td:first-child code { white-space: nowrap; }
 .card p { margin: 0; color: var(--text-2); }
 .card .num { font-family: var(--mono); font-size: 11.5px; color: var(--accent); border: 1px solid var(--accent); border-radius: 4px; padding: 0 5px; }
 .pill { display: inline-block; font-size: 11.5px; font-weight: 600; border-radius: 99px; padding: 1px 8px; background: var(--raised); color: var(--text-2); border: 1px solid var(--border); vertical-align: 2px; margin-left: 6px; }
-
-.kbd-list { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; margin: 10px 0 18px; font-size: 14px; }
-.kbd-list dt { font-family: var(--mono); font-size: 13px; color: var(--accent); }
-.kbd-list dd { margin: 0; color: var(--text-2); }
 
 footer.end { margin-top: 72px; padding-top: 22px; border-top: 1px solid var(--border); color: var(--text-2); font-size: 13px; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 10px; }
 
@@ -279,7 +271,6 @@ footer.end { margin-top: 72px; padding-top: 22px; border-top: 1px solid var(--bo
     <p class="grp">Updates &amp; images</p>
     <a href="#update-panel">Update from the panel</a>
     <a href="#build-local">Build on the server</a>
-    <a href="#ghcr">Push an image to GHCR</a>
 
     <p class="grp">Multiple servers</p>
     <a href="#agents">Add more servers (agents)</a>
@@ -309,7 +300,9 @@ footer.end { margin-top: 72px; padding-top: 22px; border-top: 1px solid var(--bo
     <a href="#security">Security model</a>
     <a href="#locked-out">Locked out?</a>
 
-    <p class="grp">Project</p>
+    <p class="grp">Contributors</p>
+    <a href="#contributing">How to contribute</a>
+    <a class="sub" href="#pull-requests">Pull requests</a>
     <a href="#develop">Develop</a>
     <a href="#limits">Known limits</a>
     <div class="empty" id="toc-empty">No section matches.</div>
@@ -589,88 +582,6 @@ cd /opt/mg-server-gate &amp;&amp; sudo docker compose up -d</pre></div>
   <div class="code"><div class="bar-top"><span>bash</span></div><pre>cd ~/server-gate-src &amp;&amp; git pull
 sudo docker build --build-arg VERSION=$(git rev-parse --short HEAD) -t mg-server-gate:local .
 cd /opt/mg-server-gate &amp;&amp; sudo docker compose up -d</pre></div>
-</section>
-
-<section class="doc" id="ghcr">
-  <h2>Push an image to GHCR by hand<a class="anchor" href="#ghcr">#</a></h2>
-  <p>Build on your own computer and push to <code>ghcr.io/magdyelsayyad/mg-server-gate</code>. Servers then install and update with the normal commands.</p>
-
-  <h3>The Windows scripts</h3>
-  <p>The scripts in <code>scripts/</code> do step 2 below for you, for every package (the token and making a new package public stay manual). They check the tree is committed, set up a multi-platform builder, sign in (from <code>GHCR_TOKEN</code>, an existing <code>docker login</code>, or a hidden prompt), then build and push <code>:latest</code> and <code>:sha-&lt;commit&gt;</code>.</p>
-  <div class="code"><div class="bar-top"><span>powershell</span></div><pre>.\scripts\publish.ps1                    <span class="c"># core, agent and deploy runner</span>
-.\scripts\publish-core.ps1               <span class="c"># only mg-server-gate</span>
-.\scripts\publish-agent.ps1              <span class="c"># only mg-server-gate-agent</span>
-.\scripts\publish-runner.ps1             <span class="c"># only mg-server-gate-runner</span>
-.\scripts\publish.ps1 -Version 1.2.0     <span class="c"># also tag :1.2.0</span>
-.\scripts\publish.ps1 -DryRun            <span class="c"># print the commands only</span></pre></div>
-  <dl class="kbd-list">
-    <dt>-NoPush</dt><dd>Build only.</dd>
-    <dt>-NoLatest</dt><dd>Don't tag <code>:latest</code>.</dd>
-    <dt>-AllowDirty</dt><dd>Allow uncommitted changes.</dd>
-    <dt>-Platforms</dt><dd>Choose the target platforms.</dd>
-  </dl>
-  <p class="muted">If PowerShell refuses to run scripts, run <code>Set-ExecutionPolicy -Scope CurrentUser RemoteSigned</code> once.</p>
-
-  <h3>By hand</h3>
-  <ol class="steps">
-    <li><span class="t">Create a token</span>
-      <p>GHCR accepts only classic personal access tokens.</p>
-      <ol>
-        <li>On GitHub, open <span class="ui">Settings → Developer settings → Personal access tokens → Tokens (classic)</span> (or <a href="https://github.com/settings/tokens">github.com/settings/tokens</a>).</li>
-        <li>Click <span class="ui">Generate new token → Generate new token (classic)</span>.</li>
-        <li>Give it a name (for example <code>ghcr-push</code>) and an expiration date.</li>
-        <li>Tick <code>write:packages</code>. GitHub ticks <code>read:packages</code> with it. Leave everything else unticked.</li>
-        <li>Click <span class="ui">Generate token</span> and copy it right away: GitHub shows it only once.</li>
-      </ol>
-    </li>
-    <li><span class="t">Sign in, build and push</span>
-      <div class="code" data-tabs>
-        <div class="bar-top"><div class="tabs" role="tablist"><button role="tab" aria-selected="true">bash</button><button role="tab" aria-selected="false">powershell</button></div></div>
-<div class="tabpanel"><pre>echo '&lt;your-token&gt;' | docker login ghcr.io -u magdyelsayyad --password-stdin
-
-docker buildx build --platform linux/amd64,linux/arm64 \
-  --build-arg VERSION=$(git rev-parse --short HEAD) \
-  -t ghcr.io/magdyelsayyad/mg-server-gate:latest \
-  -t ghcr.io/magdyelsayyad/mg-server-gate:sha-$(git rev-parse --short HEAD) \
-  --push .
-
-<span class="c"># the agent: same command with --target agent</span>
-docker buildx build --platform linux/amd64,linux/arm64 --target agent \
-  --build-arg VERSION=$(git rev-parse --short HEAD) \
-  -t ghcr.io/magdyelsayyad/mg-server-gate-agent:latest \
-  -t ghcr.io/magdyelsayyad/mg-server-gate-agent:sha-$(git rev-parse --short HEAD) \
-  --push .</pre></div>
-<div class="tabpanel" hidden><pre>'&lt;your-token&gt;' | docker login ghcr.io -u magdyelsayyad --password-stdin
-
-$sha = git rev-parse --short HEAD
-docker buildx build --platform linux/amd64,linux/arm64 `
-  --build-arg VERSION=$sha `
-  -t ghcr.io/magdyelsayyad/mg-server-gate:latest `
-  -t ghcr.io/magdyelsayyad/mg-server-gate:sha-$sha `
-  --push .
-
-<span class="c"># the agent: same command with --target agent</span>
-docker buildx build --platform linux/amd64,linux/arm64 --target agent `
-  --build-arg VERSION=$sha `
-  -t ghcr.io/magdyelsayyad/mg-server-gate-agent:latest `
-  -t ghcr.io/magdyelsayyad/mg-server-gate-agent:sha-$sha `
-  --push .</pre></div>
-      </div>
-      <p>On PowerShell, <code>\</code> doesn't continue a line, so that tab breaks lines with a backtick. If buildx says multi-platform builds aren't supported, create a builder once with <code>docker buildx create --use</code>.</p>
-      <div class="note warn"><div class="h"><svg><use href="#i-warn"/></svg>Keep the token secret</div><p>Keep it out of the repo and out of <code>.env</code> files. Revoke it from the same GitHub page when you no longer need it.</p></div>
-    </li>
-    <li><span class="t">Make the package public</span>
-      <p>GitHub makes a package pushed by hand private, so servers can't pull it and <code>setup</code> fails with <code>error from registry: unauthorized</code>. Do this once:</p>
-      <ol>
-        <li>Open <a href="https://github.com/magdyelsayyad?tab=packages">your packages</a> and click <b>mg-server-gate</b> (and later <b>mg-server-gate-agent</b>).</li>
-        <li>Click <span class="ui">Package settings</span> at the bottom of the right sidebar.</li>
-        <li>Under <b>Danger Zone</b>, click <span class="ui">Change visibility</span>, choose <b>Public</b>, type the package name and confirm.</li>
-      </ol>
-      <p>Check from a machine not signed in to GHCR: <code>docker pull ghcr.io/magdyelsayyad/mg-server-gate:latest</code> should work.</p>
-      <p>To keep it private instead, sign in on each server before <code>setup</code> or <code>docker compose pull</code>, with a separate classic token that has only <code>read:packages</code>:</p>
-      <div class="code"><div class="bar-top"><span>bash</span></div><pre>echo '&lt;read-token&gt;' | sudo docker login ghcr.io -u magdyelsayyad --password-stdin</pre></div>
-    </li>
-  </ol>
 </section>
 
 <!-- ================= AGENTS ================= -->
@@ -984,8 +895,37 @@ sudo docker compose up -d</pre></div>
   </div>
 </section>
 
-<!-- ================= PROJECT ================= -->
-<div class="part"><div class="part-label">Project</div></div>
+<!-- ================= CONTRIBUTORS ================= -->
+<div class="part"><div class="part-label">Contributors</div></div>
+
+<section class="doc" id="contributing">
+  <h2>How to contribute<a class="anchor" href="#contributing">#</a></h2>
+  <p>Thanks for helping. Anyone can open an issue or a pull request. The people who have committed code are listed on <a href="https://github.com/MagdyElsayyad/mg-server-manager/graphs/contributors">GitHub's contributors page</a>.</p>
+  <div class="cards">
+    <div class="card"><h3>Bugs and ideas</h3><p><a href="https://github.com/MagdyElsayyad/mg-server-manager/issues/new/choose">Open an issue</a>, after searching the existing ones. Remove passwords, tokens, domains and IP addresses from logs and screenshots first.</p></div>
+    <div class="card"><h3>Security problems</h3><p>Do not open an issue. Follow the <a href="https://github.com/MagdyElsayyad/mg-server-manager/blob/master/SECURITY.md">security policy</a>.</p></div>
+  </div>
+
+  <h3 id="pull-requests">Pull requests<a class="anchor" href="#pull-requests">#</a></h3>
+  <p>For a large change, open an issue first so the approach can be agreed.</p>
+  <ol class="steps">
+    <li><span class="t">Fork and branch</span><p>Fork the repository and create a branch from <code>master</code>.</p></li>
+    <li><span class="t">Make your change</span><p>Add a test when it changes behaviour.</p></li>
+    <li><span class="t">Run the checks</span>
+      <p>You need Go (the version in <code>go.mod</code>) or Docker.</p>
+      <div class="code"><div class="bar-top"><span>bash</span></div><pre>gofmt -l .      <span class="c"># your changed files should not be listed</span>
+go vet ./...
+go test ./...
+docker build -t mg-server-gate:local .</pre></div>
+      <p>Without Go installed, use the Docker command under <a href="#develop">Develop</a>. To try the image on a Linux server, see <a href="#build-local">Build on the server</a>.</p>
+    </li>
+    <li><span class="t">Open the pull request</span><p>Say what changed and why.</p></li>
+  </ol>
+  <div class="note"><div class="h i"><svg><use href="#i-info"/></svg>Commit subjects become the changelog</div>
+    <p><code>CHANGELOG.md</code> is generated, so do not edit it. Start each commit subject with what the change does: <code>Add</code>, <code>Fix</code>, <code>Remove</code>, <code>Harden</code>, or another verb for a change.</p>
+  </div>
+  <p class="muted">By contributing, you agree that your contribution is licensed under the <a href="https://github.com/MagdyElsayyad/mg-server-manager/blob/master/LICENSE">MIT License</a>.</p>
+</section>
 
 <section class="doc" id="develop">
   <h2>Develop<a class="anchor" href="#develop">#</a></h2>
@@ -1000,7 +940,6 @@ cd /tmp/sg &amp;&amp; docker compose up -d --pull never
 
 <span class="c"># The agent image (the core's Servers page gives the token)</span>
 docker build --target agent -t mg-server-gate-agent:dev .</pre></div>
-  <p><b>Publishing:</b> <code>.github/workflows/image.yml</code> builds amd64 and arm64 images of the core (<code>mg-server-gate</code>) and the agent (<code>mg-server-gate-agent</code>) and pushes them to GHCR on every push to <code>master</code> (<code>:latest</code>, <code>:sha-&lt;commit&gt;</code>; Markdown-only changes are skipped), and on tags like <code>v1.2.3</code> (<code>:1.2.3</code>).</p>
   <h3>Layout</h3>
   <div class="table"><table>
     <thead><tr><th>Path</th><th>What's there</th></tr></thead>
@@ -1067,7 +1006,7 @@ docker build --target agent -t mg-server-gate-agent:dev .</pre></div>
     btn.className = 'copy'; btn.type = 'button';
     btn.innerHTML = '<svg><use href="#i-copy"/></svg><span>Copy</span>';
     btn.addEventListener('click', async () => {
-      const pre = block.querySelector('.tabpanel:not([hidden]) pre') || block.querySelector('pre');
+      const pre = block.querySelector('pre');
       const text = [...pre.childNodes].map(n => n.textContent).join('');
       try { await navigator.clipboard.writeText(text); }
       catch { const t = document.createElement('textarea'); t.value = text; document.body.append(t); t.select(); document.execCommand('copy'); t.remove(); }
@@ -1075,15 +1014,6 @@ docker build --target agent -t mg-server-gate-agent:dev .</pre></div>
       setTimeout(() => { btn.classList.remove('done'); btn.innerHTML = '<svg><use href="#i-copy"/></svg><span>Copy</span>'; }, 1600);
     });
     block.querySelector('.bar-top').append(btn);
-  });
-
-  // Tabs (bash / powershell).
-  $$('[data-tabs]').forEach(block => {
-    const tabs = $$('[role=tab]', block), panels = $$('.tabpanel', block);
-    tabs.forEach((tab, i) => tab.addEventListener('click', () => {
-      tabs.forEach((t, j) => t.setAttribute('aria-selected', String(i === j)));
-      panels.forEach((p, j) => p.hidden = i !== j);
-    }));
   });
 
   // Scrollspy.
