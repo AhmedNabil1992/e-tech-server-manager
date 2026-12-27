@@ -9,6 +9,10 @@ Generated from the git history; do not edit by hand.
 - Fix Update all stopping after the first server (#15) ([582cc67](https://github.com/MagdyElsayyad/mg-server-manager/commit/582cc67))
 - Fix HTTPS domains on nginx older than 1.25.1 (#11) ([b732405](https://github.com/MagdyElsayyad/mg-server-manager/commit/b732405))
 
+### Changed
+
+- Show servers as status tags and the latest commit on the Apps list ([243dead](https://github.com/MagdyElsayyad/mg-server-manager/commit/243dead))
+
 ## 2026-12-27
 
 ### Added
