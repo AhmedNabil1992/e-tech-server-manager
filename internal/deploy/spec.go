@@ -222,7 +222,19 @@ esac
 say "Deploying $MG_NAME ($MG_BRANCH) into $MG_DIR"
 mkdir -p "$MG_DIR"
 cd "$MG_DIR"
-if [ ! -d .git ]; then
+# A .git that git cannot open (a submodule's or worktree's gitfile whose repository is
+# not here, or a broken folder) would make every git command below fail: set it aside.
+if [ -e .git ] && ! git rev-parse --git-dir >/dev/null 2>&1; then
+  if [ -f .git ]; then
+    say "Removing a .git file that points to a repository that is not here: $(head -c 200 .git)"
+    rm -f .git
+  else
+    bad=".git.broken-$(date +%s)"
+    say "The .git folder here is not a valid repository: moving it to $bad"
+    mv .git "$bad"
+  fi
+fi
+if [ ! -e .git ]; then
   say "First deploy here: setting up the checkout"
   git init -q .
   git remote add origin "$MG_REPO"
