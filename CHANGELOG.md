@@ -6,6 +6,7 @@ Generated from the git history; do not edit by hand.
 
 ### Added
 
+- Add a view-only list of nginx's own sites to the Domains page (#12) ([9c66342](https://github.com/MagdyElsayyad/mg-server-manager/commit/9c66342))
 - Add per-server folders, commands, .env and variables to apps (#14) ([833895f](https://github.com/MagdyElsayyad/mg-server-manager/commit/833895f))
 - Add a contributor guide to the HTML docs and remove owner-only publishing steps ([c2de744](https://github.com/MagdyElsayyad/mg-server-manager/commit/c2de744))
 - Add a Trust Cloudflare switch to Settings ([8953891](https://github.com/MagdyElsayyad/mg-server-manager/commit/8953891))
