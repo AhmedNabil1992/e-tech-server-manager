@@ -15,6 +15,7 @@ Generated from the git history; do not edit by hand.
 
 ### Changed
 
+- Show a server header bar on server pages and move the switcher into it ([717e139](https://github.com/MagdyElsayyad/mg-server-manager/commit/717e139))
 - Show servers as status tags and the latest commit on the Apps list ([243dead](https://github.com/MagdyElsayyad/mg-server-manager/commit/243dead))
 
 ## 2026-12-27
