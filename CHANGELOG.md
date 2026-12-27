@@ -6,6 +6,7 @@ Generated from the git history; do not edit by hand.
 
 ### Added
 
+- Add a Trust Cloudflare switch to Settings ([8953891](https://github.com/MagdyElsayyad/mg-server-manager/commit/8953891))
 - Add an auto-updated changelog and link the images to the repository ([9a9604f](https://github.com/MagdyElsayyad/mg-server-manager/commit/9a9604f))
 - Add a Storage page: disk use per container, biggest items, and a server cleanup ([05b2754](https://github.com/MagdyElsayyad/mg-server-manager/commit/05b2754))
 
@@ -19,6 +20,7 @@ Generated from the git history; do not edit by hand.
 
 ### Changed
 
+- Tighten how credentials and client addresses are handled ([015008d](https://github.com/MagdyElsayyad/mg-server-manager/commit/015008d))
 - Open source the project: MIT license, contributor docs and PR checks ([ab9e661](https://github.com/MagdyElsayyad/mg-server-manager/commit/ab9e661))
 - Push ([d150fb4](https://github.com/MagdyElsayyad/mg-server-manager/commit/d150fb4))
 - Update issue templates ([74b211f](https://github.com/MagdyElsayyad/mg-server-manager/commit/74b211f))
