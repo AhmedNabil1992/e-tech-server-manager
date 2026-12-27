@@ -180,7 +180,7 @@ function showApp(id, app, refresh) {
     const rows = a.targets.map(t => {
       const act = (text, fn, cls) => h("button", { class: "ghost sm " + (cls || ""), type: "button", onclick: e => busy(e.currentTarget, fn) }, text);
       return h("tr", {},
-        h("td", {}, h("div", { class: "cell-main" }, t.name), h("div", { class: "cell-sub" }, t.auto ? "deploys on every push" : "deploys by hand", t.env?.length ? ` · ${t.env.length} own variable${t.env.length > 1 ? "s" : ""}` : "")),
+        h("td", {}, h("div", { class: "cell-main" }, t.name), h("div", { class: "cell-sub" }, t.auto ? "deploys on every push" : "deploys by hand", t.env?.length ? ` · ${t.env.length} own variable${t.env.length > 1 ? "s" : ""}` : "", t.envFile ? " · own .env" : "")),
         h("td", {}, runBadge(t),
           t.last?.message && t.last.state !== "succeeded" ? h("div", { class: t.last.state === "failed" ? "error-text" : "cell-sub" }, t.last.message) : null,
           t.queued ? h("div", { class: "cell-sub" }, `then ${t.queued === "latest" ? "the latest commit" : short(t.queued)}`) : null,
@@ -471,11 +471,21 @@ function editApp(a, app, done, copy = false) {
       h("div", { class: "stack" },
         h("p", { class: "muted small" }, "Added to the app's variables on this server. One with the same name as an app variable replaces it here."),
         env.el));
-    const envRow = h("tr", {}, h("td", { colspan: "2" }, envBox));
+    const envFile = h("textarea", { rows: "4", spellcheck: "false", placeholder: "Empty: this server gets the app's .env file" }, t?.envFile || "");
+    const fileMark = h("span", {});
+    const setMark = () => { fileMark.textContent = envFile.value ? " (own)" : ""; };
+    envFile.addEventListener("input", setMark);
+    setMark();
+    const fileBox = h("details", { class: "target-env", open: t?.envFile ? true : null },
+      h("summary", { class: "small" }, `.env file only for ${label}`, fileMark),
+      h("div", { class: "stack" },
+        h("p", { class: "muted small" }, "Written as .env on this server instead of the app's .env file. The whole file is replaced, not merged: leave it empty to use the app's."),
+        envFile));
+    const envRow = h("tr", {}, h("td", { colspan: "2" }, envBox, fileBox));
     const sync = () => { auto.disabled = !on.checked; envRow.hidden = !on.checked; };
     on.addEventListener("change", sync);
     sync();
-    return { id: s.id, on, auto, env, rows: [h("tr", {},
+    return { id: s.id, on, auto, env, envFile, rows: [h("tr", {},
       h("td", {}, check(label, on)),
       h("td", {}, check("Auto-deploy on push", auto))), envRow] };
   });
@@ -507,7 +517,7 @@ function editApp(a, app, done, copy = false) {
           h("p", { class: "muted small" }, "Set for the deploy command only: your build steps see them, and docker compose fills in ${NAME} with them, build args included. Every server gets these; give a server its own under Servers below. They are not written to disk. Paste KEY=value lines into a name box to add many at once."),
           env.el)),
       h("details", { open: a?.envFile ? true : null }, h("summary", {}, ".env file (optional)"),
-        h("div", { class: "stack" }, h("p", { class: "muted small" }, "Written as .env in the folder before every deploy. Leave it empty to keep a .env you put there by hand."), envFile)),
+        h("div", { class: "stack" }, h("p", { class: "muted small" }, "Written as .env in the folder before every deploy. A server can have its own under Servers below. Leave it empty to keep a .env you put there by hand."), envFile)),
       h("div", { class: "form-row" }, field("Time limit (minutes)", timeout))),
     h("fieldset", {}, h("legend", {}, "Servers"),
       h("div", { class: "table-wrap" }, h("table", {}, h("tbody", {}, picks.map(p => p.rows)))),
@@ -527,7 +537,7 @@ function editApp(a, app, done, copy = false) {
       name: name.value.trim(), repo: repo.value.trim(), branch: branch.value.trim(), auth: authSel.value, token: token.value.trim(),
       dir: dir.value.trim(), command: command.value, envFile: envFile.value, env: env.value(), timeoutMin: Number(timeout.value),
       poll: pollOn.checked, pollMinutes: Number(pollMin.value), clearKnownHosts: clearHosts.checked, copyFrom: copy ? a.id : "",
-      targets: picks.filter(p => p.on.checked).map(p => ({ server: p.id, auto: p.auto.checked, env: p.env.value() })),
+      targets: picks.filter(p => p.on.checked).map(p => ({ server: p.id, auto: p.auto.checked, env: p.env.value(), envFile: p.envFile.value })),
     };
     await busy(save, async () => {
       try {

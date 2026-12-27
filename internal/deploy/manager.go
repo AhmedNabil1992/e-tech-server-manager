@@ -215,7 +215,16 @@ func (m *Manager) learn(appID, line string) {
 func SpecFor(a *store.App, server, serverName, commit, trigger, user string) Spec {
 	return Spec{App: a.ID, Name: a.Name, Server: serverName, Repo: a.Repo, Branch: a.Branch, Commit: commit,
 		Auth: a.Auth, Key: a.KeyPriv, Token: a.Token, KnownHosts: a.KnownHosts, Dir: a.Dir, Command: a.Command,
-		EnvFile: a.EnvFile, Env: EnvFor(a, server), TimeoutMin: a.TimeoutMin, Trigger: trigger, User: user}
+		EnvFile: EnvFileFor(a, server), Env: EnvFor(a, server), TimeoutMin: a.TimeoutMin, Trigger: trigger, User: user}
+}
+
+// EnvFileFor returns the .env a deploy of a to server writes: the server's own when it
+// has one, else the app's.
+func EnvFileFor(a *store.App, server string) string {
+	if t := a.Target(server); t != nil && t.EnvFile != "" {
+		return t.EnvFile
+	}
+	return a.EnvFile
 }
 
 // EnvFor returns the environment of a deploy of a to server: the app's variables, with

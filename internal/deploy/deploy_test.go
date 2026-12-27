@@ -403,6 +403,18 @@ func TestSpecFiles(t *testing.T) {
 	}
 }
 
+func TestEnvFileFor(t *testing.T) {
+	a := &store.App{EnvFile: "A=app\n", Targets: []store.AppTarget{{Server: "s1", EnvFile: "A=s1\n"}, {Server: "s2"}}}
+	for server, want := range map[string]string{"s1": "A=s1\n", "s2": "A=app\n", "gone": "A=app\n"} {
+		if got := EnvFileFor(a, server); got != want {
+			t.Errorf("%s: %q, want %q", server, got, want)
+		}
+	}
+	if s := SpecFor(a, "s1", "one", "", "manual", ""); s.EnvFile != "A=s1\n" {
+		t.Errorf("spec of s1 writes %q", s.EnvFile)
+	}
+}
+
 func TestEnvFor(t *testing.T) {
 	a := &store.App{Env: []store.AppEnv{{Name: "A", Value: "app"}, {Name: "B", Value: "app"}},
 		Targets: []store.AppTarget{{Server: "s1", Env: []store.AppEnv{{Name: "B", Value: "s1", Secret: true}, {Name: "C", Value: "s1"}}}, {Server: "s2"}}}
