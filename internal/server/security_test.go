@@ -10,6 +10,7 @@ import (
 
 	"servergate/internal/cloudflare"
 	"servergate/internal/config"
+	"servergate/internal/store"
 )
 
 func TestClientIP(t *testing.T) {
@@ -91,7 +92,7 @@ func TestClientIPCloudflare(t *testing.T) {
 }
 
 func TestCloudflareDefault(t *testing.T) {
-	for v, want := range map[string]bool{"": true, "on": true, "OFF": false, "0": false} {
+	for v, want := range map[string]bool{"": false, "on": true, "OFF": false, "0": false} {
 		t.Setenv("GATE_CLOUDFLARE", v)
 		c, err := config.LoadCommon()
 		if err != nil || c.Cloudflare != want {
@@ -210,4 +211,21 @@ func between(s, a, b string) string {
 	_, rest, _ := strings.Cut(s, a)
 	v, _, _ := strings.Cut(rest, b)
 	return v
+}
+
+// A saved access token follows its git host only: a changed URL can't send it elsewhere.
+func TestTokenStaysWithItsHost(t *testing.T) {
+	in := appInput{Name: "a", Repo: "https://github.com/o/r.git", Branch: "main", Auth: "token", Token: "t1", Dir: "/opt/apps/a"}
+	var a store.App
+	if err := in.apply(&a); err != nil {
+		t.Fatal(err)
+	}
+	in.Token, in.Repo = "", "https://github.com/o/other.git"
+	if err := in.apply(&a); err != nil || a.Token != "t1" {
+		t.Fatalf("same host keeps the token: %q %v", a.Token, err)
+	}
+	in.Repo = "https://git.example.com/o/r.git"
+	if err := in.apply(&a); err == nil || a.Token != "" {
+		t.Fatalf("another host got the token: %q %v", a.Token, err)
+	}
 }

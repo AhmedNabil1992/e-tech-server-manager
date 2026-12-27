@@ -16,6 +16,10 @@ services:
       GATE_ADMIN_USER: ${GATE_ADMIN_USER:-admin}
       GATE_ADMIN_PASSWORD: ${GATE_ADMIN_PASSWORD:?set GATE_ADMIN_PASSWORD in .env}
       GATE_ALLOWED_IPS: ${GATE_ALLOWED_IPS:-}
+      # "on" when the gate's domain is proxied through Cloudflare.
+      GATE_CLOUDFLARE: ${GATE_CLOUDFLARE:-}
+      # Extra proxies in front of nginx, such as a load balancer.
+      GATE_TRUSTED_PROXIES: ${GATE_TRUSTED_PROXIES:-}
       GATE_ACME_EMAIL: ${GATE_ACME_EMAIL:-}
       GATE_ACME_DIRECTORY: ${GATE_ACME_DIRECTORY:-https://acme-v02.api.letsencrypt.org/directory}
       GATE_SAMPLE_INTERVAL: ${GATE_SAMPLE_INTERVAL:-15s}

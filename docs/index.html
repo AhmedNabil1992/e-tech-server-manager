@@ -810,7 +810,7 @@ sudo docker ps --format '{{.Names}}\t{{.Ports}}' | grep -E 'mg-agent-nginx|mg-se
       <div class="cards" style="margin-top:8px">
         <div class="card"><h3>Deploy key</h3><p>With the SSH URL (<code>git@github.com:owner/repo.git</code>). The gate makes a key for this app; add the public key under the repository's <b>Settings → Deploy keys</b>, write access off.</p></div>
         <div class="card"><h3>Access token</h3><p>With the HTTPS URL. A fine-grained token with <i>Contents: read</i>. Sent only to that repository's host. For hosts other than GitHub or GitLab, type <code>user:token</code>.</p></div>
-        <div class="card"><h3>Public repository</h3><p>No sign-in.</p></div>
+        <div class="card"><h3>Public repository</h3><p>No sign-in, with the <code>https://</code> URL. Plain <code>http://</code> is refused.</p></div>
       </div>
     </li>
     <li><span class="t">Folder</span><p>Where the checkout lives on each server's host, for example <code>/opt/apps/shop</code>. The first deploy creates it. Files git doesn't track (a <code>.env</code>, data folders) are left alone on every deploy.</p></li>
@@ -906,7 +906,7 @@ sudo docker compose up -d</pre></div>
       <tr><td><code>GATE_SAMPLE_INTERVAL</code></td><td><code>15s</code></td><td>Host sampling rate (containers: twice this).</td></tr>
       <tr><td><code>GATE_BIND</code> / <code>GATE_PORT</code></td><td><code>127.0.0.1</code> / <code>7070</code></td><td>Where the gate's own port is published. <code>setup -port &lt;n&gt;</code> sets <code>0.0.0.0</code> / <code>&lt;n&gt;</code>.</td></tr>
       <tr><td><code>GATE_HTTP_PORT</code> / <code>GATE_HTTPS_PORT</code></td><td><code>80</code> / <code>443</code></td><td>Host ports of the bundled nginx. Keep 80 and 443; see <a href="#nginx-ports">below</a>.</td></tr>
-      <tr><td><code>GATE_CLOUDFLARE</code></td><td class="muted">on</td><td>Read the visitor's real IP when a domain is proxied through Cloudflare. The gate trusts Cloudflare's edge ranges behind its nginx, refreshed from cloudflare.com once a day. <code>off</code> turns this off.</td></tr>
+      <tr><td><code>GATE_CLOUDFLARE</code></td><td class="muted">off</td><td>Set to <code>on</code> to read the visitor's real IP when a domain is proxied through Cloudflare. The gate trusts Cloudflare's edge ranges behind its nginx, refreshed from cloudflare.com once a day. Older compose files don't pass it on: add it under <code>environment</code>, or run <code>setup -force</code>.</td></tr>
       <tr><td><code>GATE_TRUSTED_PROXIES</code></td><td class="muted">none</td><td>Extra proxies in front of nginx, such as a load balancer, whose <code>X-Forwarded-For</code> is believed. The gate always trusts its own nginx container, whose addresses it reads from Docker.</td></tr>
       <tr><td><code>GATE_RUNNER_IMAGE</code></td><td><code>…/mg-server-gate-runner:latest</code></td><td>Image app deploys run in on this server (also an agent setting). Needs <code>sh</code>, git, ssh and the docker CLI. Older compose files don't pass it on: add <code>GATE_RUNNER_IMAGE: ${GATE_RUNNER_IMAGE:-}</code> under <code>environment</code>, or run <code>setup -force</code>.</td></tr>
     </tbody>
@@ -943,7 +943,7 @@ sudo docker compose up -d</pre></div>
     <li><span class="t">SSL/TLS → Edge Certificates: turn Always Use HTTPS off</span><p>Otherwise Cloudflare redirects the gate's pre-certificate check, which doesn't follow redirects, so it fails with “does not point at this server yet (HTTP 301)”. Keep <b>Force HTTPS</b> on in the gate's domain form instead: nginx does the same redirect and still lets Let's Encrypt through.</p></li>
     <li><span class="t">Don't block Let's Encrypt</span><p>Keep Under Attack mode off. If a WAF or Bot Fight rule challenges visitors, add an exception for <code>/.well-known/acme-challenge/</code>.</p></li>
     <li><span class="t">Leave “Only allow these IPs” empty on proxied domains</span><p>Every visit arrives from a Cloudflare address, so an allowlist blocks everyone, you included. Use Cloudflare's WAF or Access rules for IP limits.</p></li>
-    <li><span class="t">The gate's own domain works either way</span><p>The gate knows Cloudflare's addresses and reads your real IP from what Cloudflare forwards, so <span class="ui">Add my IP</span>, the allowlist and the sign-in limit see you, not Cloudflare. The list is loaded from cloudflare.com once a day, with a copy built in; <code>GATE_CLOUDFLARE=off</code> turns this off. DNS only is still simpler.</p></li>
+    <li><span class="t">For the gate's own domain, set <code>GATE_CLOUDFLARE=on</code></span><p>The gate then knows Cloudflare's addresses and reads your real IP from what Cloudflare forwards, so <span class="ui">Add my IP</span>, the allowlist and the sign-in limit see you, not Cloudflare. The list is loaded from cloudflare.com once a day, with a copy built in. It is off by default. DNS only is still simpler.</p></li>
   </ol>
   <div class="table"><table>
     <thead><tr><th></th><th>Proxied (orange cloud)</th><th>DNS only (grey cloud)</th></tr></thead>

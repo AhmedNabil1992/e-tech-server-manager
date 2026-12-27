@@ -99,8 +99,15 @@ func ParseRemote(s string) (Remote, error) {
 // send it unencrypted.
 var ErrTokenHTTP = errors.New("an access token is sent only over https: use the https:// URL of the repository")
 
+// ErrPlainHTTP refuses to deploy from an http:// repository: anyone on the network
+// path could swap the code, which then runs with control of the server.
+var ErrPlainHTTP = errors.New("code is deployed only over https or SSH: use the https:// URL of the repository")
+
 // CheckAccess reports whether auth can be used with the repository r.
 func CheckAccess(r Remote, auth string) error {
+	if auth == "none" && !r.SSH && !r.HTTPS {
+		return ErrPlainHTTP
+	}
 	switch auth {
 	case "key":
 		if !r.SSH {

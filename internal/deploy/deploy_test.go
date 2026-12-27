@@ -227,7 +227,7 @@ func TestCheckAccess(t *testing.T) {
 		{"https://github.com/o/r.git", "token", true},
 		{"http://10.0.0.5:3000/me/site", "token", false},
 		{"git@github.com:o/r.git", "token", false},
-		{"http://10.0.0.5:3000/me/site", "none", true},
+		{"http://10.0.0.5:3000/me/site", "none", false},
 		{"https://github.com/o/r.git", "magic", false},
 	} {
 		r, err := ParseRemote(c.repo)
@@ -802,4 +802,22 @@ func newTestManager(t *testing.T, st *store.Store, c Caller) *Manager {
 		})
 	})
 	return m
+}
+
+// Code is deployed only over encrypted protocols, and the deploy command gets none of
+// git's credentials.
+func TestEncryptedFetchAndNoCredentialsForCommand(t *testing.T) {
+	for repo, ok := range map[string]bool{"http://git.example.com/o/r.git": false, "https://git.example.com/o/r.git": true} {
+		r, err := ParseRemote(repo)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := CheckAccess(r, "none"); (err == nil) != ok {
+			t.Errorf("%s: %v", repo, err)
+		}
+	}
+	unset := strings.Index(runScript, "unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0 GIT_SSH_COMMAND")
+	if unset < strings.Index(runScript, "git submodule update") || unset > strings.Index(runScript, "/mg-deploy/command.sh") {
+		t.Error("git's credentials must be unset after the last fetch and before the command")
+	}
 }

@@ -26,7 +26,7 @@ type Config struct {
 	RunnerImage    string // image app deploys run in (git, ssh, docker CLI); default in package deploy
 	AllowedIPs     []netip.Prefix
 	TrustedProxies []netip.Prefix
-	Cloudflare     bool // GATE_CLOUDFLARE, default on: trust Cloudflare's edge ranges
+	Cloudflare     bool // GATE_CLOUDFLARE, default off: trust Cloudflare's edge ranges
 	SampleInterval time.Duration
 	AdminUser      string   // GATE_ADMIN_USER, default admin
 	AdminPassword  string   // GATE_ADMIN_PASSWORD, required (core)
@@ -65,7 +65,7 @@ func LoadCommon() (*Config, error) {
 	if c.TrustedProxies, err = ParsePrefixes(os.Getenv("GATE_TRUSTED_PROXIES")); err != nil {
 		return nil, fmt.Errorf("GATE_TRUSTED_PROXIES: %w", err)
 	}
-	if c.Cloudflare, err = onOff("GATE_CLOUDFLARE", true); err != nil {
+	if c.Cloudflare, err = onOff("GATE_CLOUDFLARE", false); err != nil {
 		return nil, err
 	}
 	if c.SampleInterval, err = time.ParseDuration(env("GATE_SAMPLE_INTERVAL", "15s")); err != nil {

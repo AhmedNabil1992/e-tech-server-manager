@@ -205,6 +205,8 @@ trap 'rm -f /mg-deploy/key /mg-deploy/basic /mg-deploy/env /mg-deploy/envvars' E
 say() { printf '==> %s\n' "$*"; }
 
 export HOME=/tmp/mg-home GIT_TERMINAL_PROMPT=0
+# Code is fetched only over encrypted protocols, submodules and redirects included.
+export GIT_ALLOW_PROTOCOL=https:ssh
 mkdir -p "$HOME"
 git config --global --add safe.directory '*'
 git config --global advice.detachedHead false
@@ -258,6 +260,8 @@ MG_COMMIT=$(git rev-parse HEAD)
 export MG_COMMIT
 say "Commit $MG_COMMIT"
 say "$(git log -1 --format='%h %s (%an, %ar)')"
+# Git is done: the deploy command, and whatever it starts, gets none of its credentials.
+unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0 GIT_SSH_COMMAND GIT_ALLOW_PROTOCOL
 if [ -f /mg-deploy/env ]; then
   cp /mg-deploy/env .env
   chmod 600 .env

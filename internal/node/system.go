@@ -2,6 +2,7 @@ package node
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"runtime"
 	"strconv"
@@ -156,7 +157,13 @@ func (s *Node) putAlertSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	err := s.st.Update(func(st *store.State) error {
 		if in.SMTPPass == "" { // empty means keep the stored password
-			in.SMTPPass = st.Alerts.SMTPPass
+			// but only for the server it was entered for
+			switch {
+			case strings.EqualFold(in.SMTPHost, st.Alerts.SMTPHost):
+				in.SMTPPass = st.Alerts.SMTPPass
+			case in.SMTPHost != "" && in.SMTPUser != "" && st.Alerts.SMTPPass != "":
+				return errSMTPPassword
+			}
 		}
 		if in.SMTPHost == "" {
 			in.SMTPPass = ""
@@ -164,12 +171,18 @@ func (s *Node) putAlertSettings(w http.ResponseWriter, r *http.Request) {
 		st.Alerts = in
 		return nil
 	})
+	if errors.Is(err, errSMTPPassword) {
+		httpx.WriteErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	if err != nil {
 		httpx.WriteErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
+
+var errSMTPPassword = errors.New("the SMTP server changed: enter its password")
 
 func clamp(v, lo, hi int) int { return max(lo, min(hi, v)) }
 
