@@ -18,6 +18,10 @@ Generated from the git history; do not edit by hand.
 
 - Harden the gate, trust Cloudflare automatically, and add app copies and a commits list ([14c10e3](https://github.com/MagdyElsayyad/mg-server-manager/commit/14c10e3))
 
+### Dependencies
+
+- Bump actions/checkout from 4.4.0 to 7.0.1 ([2524c1e](https://github.com/MagdyElsayyad/mg-server-manager/commit/2524c1e))
+
 ### Changed
 
 - Tighten how credentials and client addresses are handled ([015008d](https://github.com/MagdyElsayyad/mg-server-manager/commit/015008d))
@@ -36,6 +40,10 @@ Generated from the git history; do not edit by hand.
 ### Fixed
 
 - Let peak usage be cleared so recording starts over ([a5a1b97](https://github.com/MagdyElsayyad/mg-server-manager/commit/a5a1b97))
+
+### Dependencies
+
+- Bump docker/setup-buildx-action from 3.12.0 to 4.4.1 ([a26f75e](https://github.com/MagdyElsayyad/mg-server-manager/commit/a26f75e))
 
 ### Changed
 
