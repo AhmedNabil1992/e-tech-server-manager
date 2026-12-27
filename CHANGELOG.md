@@ -4,6 +4,10 @@ Generated from the git history; do not edit by hand.
 
 ## 2026-12-28
 
+### Added
+
+- Add an app-wide auto-deploy switch to the Apps list and app page ([04e0523](https://github.com/MagdyElsayyad/mg-server-manager/commit/04e0523))
+
 ### Fixed
 
 - Fix Update all stopping after the first server (#15) ([582cc67](https://github.com/MagdyElsayyad/mg-server-manager/commit/582cc67))
