@@ -114,6 +114,19 @@ func TestServersAPI(t *testing.T) {
 	if r := do(h, c, "PUT", "/api/s/"+id+"/alerts/settings", `{"cpuPct":50}`); r.Code != http.StatusConflict {
 		t.Fatalf("agent alert settings: %d %s", r.Code, r.Body)
 	}
+	// Editing a server rejects a duplicate address:port of another server, while keeping its own.
+	r = do(h, c, "POST", "/api/servers", `{"name":"web-3","address":"203.0.113.21","port":7443}`)
+	if r.Code != http.StatusCreated {
+		t.Fatalf("add second server: %d %s", r.Code, r.Body)
+	}
+	id2 := s.st.Snapshot().Servers[1].ID
+	if r := do(h, c, "PUT", "/api/servers/"+id2, `{"name":"web-3","address":"203.0.113.20","port":7443}`); r.Code != http.StatusBadRequest {
+		t.Fatalf("duplicate address:port on PUT accepted: %d %s", r.Code, r.Body)
+	}
+	if r := do(h, c, "PUT", "/api/servers/"+id2, `{"name":"web-3-renamed","address":"203.0.113.21","port":7443}`); r.Code != http.StatusOK {
+		t.Fatalf("rename with same address:port failed: %d %s", r.Code, r.Body)
+	}
+	_ = do(h, c, "DELETE", "/api/servers/"+id2, "")
 	if r := do(h, c, "DELETE", "/api/servers/"+id, ""); r.Code != 200 {
 		t.Fatalf("delete: %d", r.Code)
 	}

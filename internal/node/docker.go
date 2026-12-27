@@ -344,6 +344,9 @@ func (s *Node) getTargets(w http.ResponseWriter, r *http.Request) {
 	}
 	out := []target{}
 	for _, c := range list {
+		if c.Labels[docker.LabelDeploy] != "" {
+			continue // deploy runners are short-lived jobs, not domain targets
+		}
 		t := target{Name: c.Name(), State: c.State, Project: c.Labels["com.docker.compose.project"], Ports: []int{}}
 		seen := map[int]bool{}
 		for _, p := range c.Ports {

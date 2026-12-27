@@ -106,6 +106,13 @@ func TestReadFetch(t *testing.T) {
 	if err != nil || len(got) != 2 {
 		t.Fatalf("limit 2: %v %+v", err, got)
 	}
+
+	// Empty side-band packet (0004) must be ignored instead of panicking.
+	withEmpty := strings.Replace(resp.String(), pkt("\x02Counting objects\n"), pkt("\x02Counting objects\n")+"0004", 1)
+	got, err = readFetch(bufio.NewReader(strings.NewReader(withEmpty)), id3, "shallow side-band-64k", 5)
+	if err != nil || len(got) != 3 {
+		t.Fatalf("empty side-band pkt: %v %+v", err, got)
+	}
 }
 
 func TestFetchRequest(t *testing.T) {

@@ -224,10 +224,14 @@ esac
 say "Deploying $MG_NAME ($MG_BRANCH) into $MG_DIR"
 mkdir -p "$MG_DIR"
 cd "$MG_DIR"
-# A .git that git cannot open (a submodule's or worktree's gitfile whose repository is
-# not here, or a broken folder) would make every git command below fail: set it aside.
-if [ -e .git ] && ! git rev-parse --git-dir >/dev/null 2>&1; then
-  if [ -f .git ]; then
+# A .git that git cannot open (a broken symlink, a submodule's or worktree's gitfile
+# whose repository is not here, or a broken folder) would make every git command below
+# fail: set it aside.
+if { [ -e .git ] || [ -L .git ]; } && ! git rev-parse --git-dir >/dev/null 2>&1; then
+  if [ -L .git ]; then
+    say "Removing a broken .git symlink"
+    rm -f .git
+  elif [ -f .git ]; then
     say "Removing a .git file that points to a repository that is not here: $(head -c 200 .git)"
     rm -f .git
   else
@@ -241,7 +245,7 @@ if [ ! -e .git ]; then
   git init -q .
   git remote add origin "$MG_REPO"
 else
-  git remote set-url origin "$MG_REPO"
+  git remote set-url origin "$MG_REPO" 2>/dev/null || git remote add origin "$MG_REPO"
 fi
 say "Fetching $MG_BRANCH"
 git fetch --prune --no-tags origin "+refs/heads/$MG_BRANCH:refs/remotes/origin/$MG_BRANCH"

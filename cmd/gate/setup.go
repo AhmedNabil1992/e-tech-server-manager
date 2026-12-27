@@ -224,6 +224,8 @@ func checkPassword(p string) error {
 	switch {
 	case len(p) < config.MinPassword:
 		return fmt.Errorf("the password needs at least %d characters", config.MinPassword)
+	case len(p) > config.MaxPassword:
+		return fmt.Errorf("the password can be at most %d bytes", config.MaxPassword)
 	case strings.ContainsAny(p, "'\n\r"):
 		return errors.New("the password can't contain a single quote or a line break")
 	}

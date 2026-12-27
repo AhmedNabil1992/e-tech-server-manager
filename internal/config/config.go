@@ -35,8 +35,15 @@ type Config struct {
 	AgentAllow     []string // agent: IPs, CIDRs or domains allowed to connect (the core)
 }
 
-// MinPassword is the shortest admin password the gate accepts.
-const MinPassword = 12
+// MinPassword and MaxPassword bound the admin password length. bcrypt rejects
+// passwords longer than 72 bytes, so enforcing MaxPassword here avoids a crash
+// on startup.
+const (
+	MinPassword       = 12
+	MaxPassword       = 72
+	MinSampleInterval = 5 * time.Second
+	MaxSampleInterval = 5 * time.Minute
+)
 
 var userRe = regexp.MustCompile(`^[a-zA-Z0-9_.-]{2,32}$`)
 
@@ -71,8 +78,8 @@ func LoadCommon() (*Config, error) {
 	if c.SampleInterval, err = time.ParseDuration(env("GATE_SAMPLE_INTERVAL", "15s")); err != nil {
 		return nil, fmt.Errorf("GATE_SAMPLE_INTERVAL: %w", err)
 	}
-	if c.SampleInterval < 5*time.Second {
-		return nil, fmt.Errorf("GATE_SAMPLE_INTERVAL must be at least 5s")
+	if c.SampleInterval < MinSampleInterval || c.SampleInterval > MaxSampleInterval {
+		return nil, fmt.Errorf("GATE_SAMPLE_INTERVAL must be between %s and %s", MinSampleInterval, MaxSampleInterval)
 	}
 	return c, nil
 }
@@ -93,6 +100,9 @@ func Load() (*Config, error) {
 	}
 	if len(c.AdminPassword) < MinPassword {
 		return nil, fmt.Errorf("GATE_ADMIN_PASSWORD must be set in .env and be at least %d characters", MinPassword)
+	}
+	if len(c.AdminPassword) > MaxPassword {
+		return nil, fmt.Errorf("GATE_ADMIN_PASSWORD can be at most %d bytes", MaxPassword)
 	}
 	return c, nil
 }

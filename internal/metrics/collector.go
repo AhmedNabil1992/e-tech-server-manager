@@ -64,6 +64,9 @@ type Series struct {
 }
 
 func (s *Series) Add(p Point) {
+	if s.Cap <= 0 {
+		return
+	}
 	if len(s.Pts) >= s.Cap {
 		n := copy(s.Pts, s.Pts[len(s.Pts)-s.Cap+1:])
 		s.Pts = s.Pts[:n]
@@ -157,7 +160,10 @@ type Collector struct {
 }
 
 func NewCollector(h *HostReader, dc *docker.Client, interval time.Duration, path string) *Collector {
-	recent := int(time.Hour / interval)
+	if interval <= 0 {
+		interval = 15 * time.Second
+	}
+	recent := max(1, int(time.Hour/interval))
 	return &Collector{
 		host: h, procs: NewProcReader(h.proc), dc: dc, interval: interval, path: path,
 		peaks:      newPeaks(),
@@ -176,7 +182,7 @@ func (c *Collector) Run(ctx context.Context) {
 	defer t.Stop()
 	c.sampleHost(time.Now())
 	c.sampleContainers(ctx)
-	saveEvery := int((5 * time.Minute) / c.interval)
+	saveEvery := max(1, int((5*time.Minute)/c.interval))
 	for i := 1; ; i++ {
 		select {
 		case <-ctx.Done():
@@ -334,7 +340,7 @@ func (c *Collector) recordCtr(ct docker.Container, st *docker.Stats) {
 	c.latestCtr[name] = s
 	h := c.ctrs[name]
 	if h == nil {
-		h = &ctrHist{Recent: Series{Cap: int(time.Hour / (2 * c.interval))}, Long: Series{Cap: 24 * 3600 / bucket}}
+		h = &ctrHist{Recent: Series{Cap: max(1, int(time.Hour/(2*c.interval)))}, Long: Series{Cap: 24 * 3600 / bucket}}
 		c.ctrs[name] = h
 	}
 	h.LastSeen = s.T
@@ -447,6 +453,9 @@ func (c *Collector) HostAvg(field int, d time.Duration) (float64, bool) {
 	var sum float64
 	n := 0
 	for i := len(pts) - 1; i >= 0 && pts[i].T >= since; i-- {
+		if field < 0 || field >= len(pts[i].V) {
+			continue
+		}
 		sum += pts[i].V[field]
 		n++
 	}
@@ -524,7 +533,7 @@ func (c *Collector) load() {
 		if h == nil {
 			continue
 		}
-		h.Recent.Cap = int(time.Hour / (2 * c.interval))
+		h.Recent.Cap = max(1, int(time.Hour/(2*c.interval)))
 		h.Long.Cap = 24 * 3600 / bucket
 		h.Recent.Pts = trim(h.Recent.Pts, h.Recent.Cap)
 		h.Long.Pts = trim(h.Long.Pts, h.Long.Cap)

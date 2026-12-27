@@ -171,3 +171,20 @@ func TestTokenCarriesCoreFP(t *testing.T) {
 		t.Fatal("token does not carry the stored secret")
 	}
 }
+
+func TestSetCertConcurrentPair(t *testing.T) {
+	r := newRig(t, []string{"127.0.0.1"}, false)
+	defer r.stop()
+	kp := *r.cst.Snapshot().CoreTLS
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range 20 {
+			_ = r.core.SetCert(kp)
+		}
+	}()
+	for range 20 {
+		_ = r.core.Pair(context.Background(), r.a)
+	}
+	<-done
+}
