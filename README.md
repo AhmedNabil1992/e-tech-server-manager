@@ -99,7 +99,7 @@ How it works: the server pulls the image it was started from (`GATE_IMAGE`), and
 To skip GHCR and GitHub Actions, build the image on the server itself:
 
 ```bash
-git clone https://github.com/MagdyElsayyad/server-manager-tool.git ~/server-gate-src
+git clone https://github.com/MagdyElsayyad/mg-server-manager.git ~/server-gate-src
 cd ~/server-gate-src
 sudo docker build --build-arg VERSION=$(git rev-parse --short HEAD) -t mg-server-gate:local .
 
@@ -617,3 +617,11 @@ Layout:
 - Compose stacks are shown and their containers controlled, but compose files are not edited from the gate.
 - App deploy commands run in the runner container with the host's Docker, not in a host shell. Bitbucket webhooks are not supported (use polling).
 - Alert history is kept in memory and clears on restart. Metric history survives restarts.
+
+## Contributing
+
+Issues and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md), and [SECURITY.md](SECURITY.md) for reporting vulnerabilities.
+
+## License
+
+[MIT](LICENSE)

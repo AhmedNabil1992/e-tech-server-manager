@@ -160,7 +160,7 @@ try {
             '--build-arg', "IMAGE=${coreImage}:latest",
             '--build-arg', "AGENT_IMAGE=${agentImage}:latest",
             '--label', "org.opencontainers.image.revision=$((git rev-parse HEAD).Trim())",
-            '--label', 'org.opencontainers.image.source=https://github.com/MagdyElsayyad/server-manager-tool')
+            '--label', 'org.opencontainers.image.source=https://github.com/MagdyElsayyad/mg-server-manager')
         foreach ($tag in $tags) { $buildArgs += @('-t', $tag) }
         $buildArgs += if ($NoPush) { @() } else { @('--push') }
         $buildArgs += '.'
