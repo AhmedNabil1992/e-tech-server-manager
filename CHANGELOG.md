@@ -6,6 +6,7 @@ Generated from the git history; do not edit by hand.
 
 ### Added
 
+- Add a contributor guide to the HTML docs and remove owner-only publishing steps ([c2de744](https://github.com/MagdyElsayyad/mg-server-manager/commit/c2de744))
 - Add a Trust Cloudflare switch to Settings ([8953891](https://github.com/MagdyElsayyad/mg-server-manager/commit/8953891))
 - Add an auto-updated changelog and link the images to the repository ([9a9604f](https://github.com/MagdyElsayyad/mg-server-manager/commit/9a9604f))
 - Add a Storage page: disk use per container, biggest items, and a server cleanup ([05b2754](https://github.com/MagdyElsayyad/mg-server-manager/commit/05b2754))
