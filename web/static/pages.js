@@ -761,10 +761,11 @@ export function settings(root, app) {
     const list = h("textarea", { rows: "4", placeholder: "203.0.113.7\n198.51.100.0/24", spellcheck: "false" }, s.allowlist.join("\n"));
     const err = h("div", { class: "error-text", role: "alert" });
     const btn = h("button", { class: "primary", type: "submit" }, "Save allowlist");
+    const yourIP = h("span", { class: "chip" }, s.yourIP);
     const f = h("form", { class: "form" },
       h("h2", {}, "Who can open the gate"),
       h("p", { class: "muted" }, "Only these IPs and ranges can reach the gate's pages. Leave both lists empty to allow everyone (sign-in is still required)."),
-      h("div", { class: "row" }, h("span", {}, "Your IP right now:"), h("span", { class: "chip" }, s.yourIP),
+      h("div", { class: "row" }, h("span", {}, "Your IP right now:"), yourIP,
         h("button", { class: "sm", type: "button", onclick: () => { if (!list.value.split(/\s+/).includes(s.yourIP)) list.value = (list.value.trim() + "\n" + s.yourIP).trim(); } }, "Add my IP")),
       s.envAllowlist.length ? h("p", { class: "small" }, "Always allowed (from GATE_ALLOWED_IPS on the server): ", s.envAllowlist.map(x => h("span", { class: "chip" }, x))) : null,
       field("Allowed IPs and ranges", list, "one per line"),
@@ -775,7 +776,23 @@ export function settings(root, app) {
         try { await api.put("/api/security/allowlist", { allowlist: list.value.split(/[\s,]+/).filter(Boolean) }); toast("Allowlist saved"); } catch (ex) { err.textContent = ex.message; }
       });
     });
-    ipBox.replaceChildren(f);
+    const cf = h("input", { type: "checkbox", checked: s.cloudflare, disabled: s.envCloudflare });
+    const cfErr = h("div", { class: "error-text", role: "alert" });
+    cf.addEventListener("change", async () => {
+      cfErr.textContent = ""; cf.disabled = true;
+      try {
+        await api.put("/api/security/cloudflare", { enabled: cf.checked });
+        toast(cf.checked ? "Cloudflare trusted" : "Cloudflare no longer trusted");
+        Object.assign(s, await api.get("/api/security"));
+        yourIP.textContent = s.yourIP;
+      } catch (ex) { cf.checked = !cf.checked; cfErr.textContent = ex.message; }
+      cf.disabled = false;
+    });
+    ipBox.replaceChildren(f, h("div", { class: "form" },
+      h("h2", {}, "Cloudflare"),
+      check("Trust Cloudflare", cf, s.envCloudflare ? "Turned on by GATE_CLOUDFLARE on the server." :
+        "Turn this on only if the gate's own domain is proxied through Cloudflare (orange cloud). The gate then sees your IP, not Cloudflare's."),
+      cfErr));
   })().catch(fail);
 }
 

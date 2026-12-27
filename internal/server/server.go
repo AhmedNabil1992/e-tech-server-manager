@@ -33,7 +33,8 @@ type Server struct {
 	limiter  *auth.Limiter
 	allow    atomic.Pointer[[]netip.Prefix]
 	proxies  atomic.Pointer[[]netip.Prefix] // the nginx in front of the gate
-	cloud    atomic.Pointer[[]netip.Prefix] // Cloudflare's edge, when GATE_CLOUDFLARE is on
+	cloud    atomic.Pointer[[]netip.Prefix] // Cloudflare's edge, used when cloudflareOn
+	cfSwitch atomic.Bool                    // the switch in Settings
 	hooks    *auth.Limiter                  // failed webhook signatures, by IP
 	Version  string
 }
@@ -57,6 +58,7 @@ func New(ctx context.Context, d Deps) *Server {
 		hooks:    auth.NewLimiter(30, 15*time.Minute),
 	}
 	s.reloadAllowlist()
+	s.cfSwitch.Store(d.Store.Snapshot().TrustCloudflare)
 	s.apps = deploy.NewManager(ctx, d.Store, nodeCaller{s}, s.notifyDeploy)
 	s.apps.Resume()
 	go s.apps.Run(ctx)
@@ -123,6 +125,10 @@ func (s *Server) SetCloudflare(list []netip.Prefix) {
 	s.cloud.Store(&list)
 }
 
+// CloudflareOn reports whether Cloudflare's edge is skipped when looking for the
+// visitor: GATE_CLOUDFLARE=on forces it, otherwise the switch in Settings decides.
+func (s *Server) CloudflareOn() bool { return s.cfg.Cloudflare || s.cfSwitch.Load() }
+
 // trusted reports whether a is a proxy that may connect to the gate with an
 // X-Forwarded-For that is believed: the gate's own nginx, plus what
 // GATE_TRUSTED_PROXIES adds. Never whole private ranges: then anyone on the LAN, any
@@ -141,18 +147,21 @@ func (s *Server) trusted(a netip.Addr) bool {
 // trusted only there, never as the connection itself, since it reaches nginx and not
 // the gate's port. That is harmless when Cloudflare is not in front: its addresses
 // then never appear, and a visitor reaching nginx directly is seen as itself.
-func (s *Server) trustedHop(a netip.Addr) bool {
+func (s *Server) trustedHop(a netip.Addr, cloudflare bool) bool {
 	if s.trusted(a) {
 		return true
 	}
 	c := s.cloud.Load()
-	return c != nil && contains(*c, a)
+	return cloudflare && c != nil && contains(*c, a)
 }
 
 // clientIP trusts X-Forwarded-For only when the connection comes from a trusted
 // proxy, and then takes the right-most address that is not one: every address left
 // of it was written by the client itself.
-func (s *Server) clientIP(r *http.Request) netip.Addr {
+func (s *Server) clientIP(r *http.Request) netip.Addr { return s.clientIPWith(r, s.CloudflareOn()) }
+
+// clientIPWith is clientIP as it would be with Cloudflare trusted or not.
+func (s *Server) clientIPWith(r *http.Request, cloudflare bool) netip.Addr {
 	ap, err := netip.ParseAddrPort(r.RemoteAddr)
 	if err != nil {
 		return netip.Addr{}
@@ -170,7 +179,7 @@ func (s *Server) clientIP(r *http.Request) netip.Addr {
 		}
 	}
 	for i := len(hops) - 1; i >= 0; i-- {
-		if !s.trustedHop(hops[i]) {
+		if !s.trustedHop(hops[i], cloudflare) {
 			return hops[i]
 		}
 	}

@@ -356,6 +356,10 @@ func (in *appInput) check(snap *store.State, self string) error {
 
 // apply copies the input onto a, keeping what each server already deployed.
 func (in *appInput) apply(a *store.App) error {
+	// A saved token is for the git host it was entered for: another host needs a new one.
+	if a.Repo != "" && !sameGitHost(a.Repo, in.Repo) {
+		a.Token = ""
+	}
 	a.Name, a.Repo, a.Branch, a.Auth = in.Name, in.Repo, in.Branch, in.Auth
 	a.Dir, a.Command, a.EnvFile, a.TimeoutMin = in.Dir, in.Command, in.EnvFile, in.TimeoutMin
 	a.Poll, a.PollMinutes = in.Poll, in.PollMinutes
@@ -450,14 +454,19 @@ func (s *Server) postApp(w http.ResponseWriter, r *http.Request, u store.User) {
 	writeJSON(w, http.StatusCreated, s.appView(&snap, *snap.App(a.ID)))
 }
 
+// sameGitHost reports whether two repository URLs name the same host and port.
+func sameGitHost(a, b string) bool {
+	x, err1 := deploy.ParseRemote(a)
+	y, err2 := deploy.ParseRemote(b)
+	return err1 == nil && err2 == nil && x.Host == y.Host && x.Port == y.Port
+}
+
 // seedCopy gives a new app the saved secrets of src, so that apply keeps those the
 // panel sent back empty. Deploy history and the webhook secret are not copied. The
 // deploy key is kept only for the same repository: a git host takes a key only once.
 // The token goes only to the git host it was saved for.
 func seedCopy(a, src *store.App, repo string) {
-	from, err1 := deploy.ParseRemote(src.Repo)
-	to, err2 := deploy.ParseRemote(repo)
-	if err1 == nil && err2 == nil && from.Host == to.Host && from.Port == to.Port {
+	if sameGitHost(src.Repo, repo) {
 		a.Token = src.Token
 	}
 	a.Env = slices.Clone(src.Env)
