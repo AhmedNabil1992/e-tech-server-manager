@@ -6,6 +6,7 @@ Generated from the git history; do not edit by hand.
 
 ### Fixed
 
+- Fix Update all stopping after the first server (#15) ([582cc67](https://github.com/MagdyElsayyad/mg-server-manager/commit/582cc67))
 - Fix HTTPS domains on nginx older than 1.25.1 (#11) ([b732405](https://github.com/MagdyElsayyad/mg-server-manager/commit/b732405))
 
 ## 2026-12-27
