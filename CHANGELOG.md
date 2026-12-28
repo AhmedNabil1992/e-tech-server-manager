@@ -6,6 +6,7 @@ Generated from the git history; do not edit by hand.
 
 ### Added
 
+- Add a deploy option to pause peak recording, and show peaks and apps on a server's overview ([9c5275a](https://github.com/MagdyElsayyad/mg-server-manager/commit/9c5275a))
 - Add an app-wide auto-deploy switch to the Apps list and app page ([04e0523](https://github.com/MagdyElsayyad/mg-server-manager/commit/04e0523))
 
 ### Fixed
