@@ -86,6 +86,27 @@ func fmtEnv(l []deploy.EnvVar) string {
 	return strings.Join(p, " ")
 }
 
+// TestTargetPeaks: peaks pause by default, and opting out is kept and can be undone.
+func TestTargetPeaks(t *testing.T) {
+	a, tg := &store.App{}, &store.AppTarget{}
+	for _, want := range []bool{false, true, false} {
+		var in targetInput
+		body := `{}`
+		if want {
+			body = `{"peaksWhileDeploying":true}`
+		}
+		if err := json.Unmarshal([]byte(body), &in); err != nil {
+			t.Fatal(err)
+		}
+		if err := in.apply(a, tg); err != nil {
+			t.Fatal(err)
+		}
+		if tg.PeaksWhileDeploying != want {
+			t.Fatalf("%s: got %v", body, tg.PeaksWhileDeploying)
+		}
+	}
+}
+
 // TestTargetFolders: a server may hold an app in several folders, but one folder of
 // one server holds one checkout, of whichever app.
 func TestTargetFolders(t *testing.T) {

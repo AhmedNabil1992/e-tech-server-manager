@@ -157,6 +157,9 @@ type Collector struct {
 	peaks      Peaks
 	// OnSample runs after each host sample, outside the lock (alerts hook in here).
 	OnSample func()
+	// PeaksPaused, when set, is asked before a new peak is recorded; true drops it.
+	// Set it before Run.
+	PeaksPaused func(context.Context) bool
 }
 
 func NewCollector(h *HostReader, dc *docker.Client, interval time.Duration, path string) *Collector {
@@ -180,7 +183,7 @@ func (c *Collector) Run(ctx context.Context) {
 	defer c.save()
 	t := time.NewTicker(c.interval)
 	defer t.Stop()
-	c.sampleHost(time.Now())
+	c.sampleHost(ctx, time.Now())
 	c.sampleContainers(ctx)
 	saveEvery := max(1, int((5*time.Minute)/c.interval))
 	for i := 1; ; i++ {
@@ -188,7 +191,7 @@ func (c *Collector) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case now := <-t.C:
-			c.sampleHost(now)
+			c.sampleHost(ctx, now)
 			// Container stats cost a Docker API call each, so they run at half rate.
 			if i%2 == 0 {
 				c.sampleContainers(ctx)
@@ -205,7 +208,7 @@ func (c *Collector) Run(ctx context.Context) {
 	}
 }
 
-func (c *Collector) sampleHost(now time.Time) {
+func (c *Collector) sampleHost(ctx context.Context, now time.Time) {
 	s := c.host.Sample(now)
 	procs := c.procs.Sample()
 	p := Point{T: s.T, V: []float64{s.CPU, s.MemPct, float64(s.MemUsed), float64(s.SwapUsed), s.Load1,
@@ -227,7 +230,7 @@ func (c *Collector) sampleHost(now time.Time) {
 		}
 	}
 	c.mu.Unlock()
-	if len(need) == 0 {
+	if len(need) == 0 || (c.PeaksPaused != nil && c.PeaksPaused(ctx)) {
 		return
 	}
 	// A new peak: note what was using the resource. Command lines and cgroups are

@@ -428,6 +428,13 @@ func TestSpecForTarget(t *testing.T) {
 	if s.Dir != "/opt/apps/site-staging" || s.EnvFile != "" || fmt.Sprint(s.Env) != "[{A app} {B app}]" {
 		t.Errorf("spec of staging: %+v", s)
 	}
+	if !s.PausePeaks {
+		t.Error("a deploy pauses peaks unless the target says otherwise")
+	}
+	a.Targets[1].PeaksWhileDeploying = true
+	if SpecFor(a, &a.Targets[1], "one", "", "manual", "").PausePeaks {
+		t.Error("the target keeps recording peaks")
+	}
 	if got := EnvFor(&store.App{}, &store.AppTarget{}); got != nil {
 		t.Errorf("no variables: %v", got)
 	}

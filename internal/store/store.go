@@ -159,6 +159,10 @@ type AppTarget struct {
 	Deployed   string     `json:"deployed,omitempty"` // commit of the last successful deploy
 	At         time.Time  `json:"at,omitzero"`
 	Last       *AppRunRef `json:"last,omitempty"`
+
+	// PeaksWhileDeploying keeps recording the server's peaks during a deploy. Off, the
+	// default, a deploy's own load does not count as a peak.
+	PeaksWhileDeploying bool `json:"peaksWhileDeploying,omitempty"`
 }
 
 // AppRunRef is what the core remembers of the latest deploy on one server.

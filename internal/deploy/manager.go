@@ -217,7 +217,8 @@ func (m *Manager) learn(appID, line string) {
 func SpecFor(a *store.App, t *store.AppTarget, serverName, commit, trigger, user string) Spec {
 	return Spec{App: a.ID, Target: t.ID, Name: a.Name, Server: serverName, Repo: a.Repo, Branch: a.Branch, Commit: commit,
 		Auth: a.Auth, Key: a.KeyPriv, Token: a.Token, KnownHosts: a.KnownHosts, Dir: t.Dir, Command: t.Command,
-		EnvFile: t.EnvFile, Env: EnvFor(a, t), TimeoutMin: t.TimeoutMin, Trigger: trigger, User: user}
+		EnvFile: t.EnvFile, Env: EnvFor(a, t), TimeoutMin: t.TimeoutMin, Trigger: trigger, User: user,
+		PausePeaks: !t.PeaksWhileDeploying}
 }
 
 // EnvFor returns the environment of a deploy to t: the app's shared variables, with

@@ -30,7 +30,12 @@ const (
 	labelUser     = "mg-server-gate.user"
 	labelDeadline = "mg-server-gate.deadline" // unix seconds
 	labelTimeout  = "mg-server-gate.timeout"  // minutes
+	labelPause    = "mg-server-gate.pausepeaks"
 )
+
+// peakSettle is how long peaks stay paused after a deploy: the containers it started
+// are still warming up, and a sample covers the seconds before it.
+const peakSettle = time.Minute
 
 // KeepRuns is how many finished deploys of each target a server keeps, logs included.
 const KeepRuns = 10
@@ -119,6 +124,9 @@ func (r *Runner) Start(ctx context.Context, s Spec) (*Run, error) {
 			"LogConfig": map[string]any{"Type": "json-file", "Config": map[string]string{"max-size": "5m", "max-file": "1"}},
 		},
 	}
+	if s.PausePeaks {
+		labels[labelPause] = "1"
+	}
 	cid, err := r.dc.Create(ctx, "mg-deploy-"+s.App+"-"+id, body)
 	if err != nil {
 		return nil, fmt.Errorf("creating the deploy runner: %w", err)
@@ -177,6 +185,27 @@ func (r *Runner) containers(ctx context.Context, label, value string) ([]docker.
 
 func active(c docker.Container) bool {
 	return c.State == "running" || c.State == "created" || c.State == "restarting"
+}
+
+// PeaksPaused reports whether a deploy that pauses peak recording is running here,
+// or ended within peakSettle. It asks Docker, so it holds across a restart of the gate
+// and sees a deploy that started and ended between two samples.
+func (r *Runner) PeaksPaused(ctx context.Context) bool {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	list, err := r.containers(ctx, labelPause, "")
+	if err != nil {
+		return false
+	}
+	for _, c := range list {
+		if active(c) {
+			return true
+		}
+		if run, err := r.Get(ctx, c.Labels[docker.LabelDeploy]); err == nil && time.Since(run.Finished) < peakSettle {
+			return true
+		}
+	}
+	return false
 }
 
 // active returns the target's running deploy, if any.

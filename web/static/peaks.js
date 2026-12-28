@@ -16,13 +16,16 @@ const when = t => new Date(t * 1000).toLocaleString(undefined, { weekday: "short
 const whoName = (u, m) => m.who === "procs" ? (u.container ? `${u.name} (${u.container})` : u.name) : u.name;
 
 // peaksCard(servers): servers() returns the dashboard's current list; call
-// refresh() after it changes. Returns { el, refresh, destroy }.
-export function peaksCard(servers, isOnline) {
+// refresh() after it changes. With single, the list is one server and its column is
+// left out. Returns { el, refresh, destroy }.
+export function peaksCard(servers, isOnline, { single = false } = {}) {
+  const lead = single ? 0 : 1; // the Server column
   let range = "24h", data = new Map(), seq = 0;
   const body = h("tbody", {});
   const note = h("p", { class: "muted small", style: "margin: 8px 0 0" },
     "CPU and memory list the processes using the most at the peak; network lists containers, since Linux keeps no per-process traffic counters. ",
-    "Peaks are recorded from the moment a server runs this version, or since they were last cleared.");
+    "Peaks are recorded from the moment a server runs this version, or since they were last cleared. ",
+    "Deploys that pause peak recording are left out.");
   const seg = h("div", { class: "seg", role: "group", "aria-label": "Peak range" });
   const renderSeg = () => seg.replaceChildren(...PEAK_RANGES.map(([k, label]) =>
     h("button", { type: "button", "aria-pressed": String(k === range), onclick: () => { range = k; renderSeg(); refresh(); } }, label)));
@@ -32,7 +35,7 @@ export function peaksCard(servers, isOnline) {
     h("div", { class: "card-head" }, h("h2", {}, "Peak usage"), h("span", { class: "sub small" }, "Highest moment per resource, and its top consumer"), h("span", { class: "spacer" }), seg,
       h("button", { type: "button", class: "ghost sm", onclick: e => clearPeaks(e.currentTarget, servers().filter(isOnline)) }, "Clear peaks")),
     h("div", { class: "table-wrap" }, h("table", { class: "compare peaks" },
-      h("thead", {}, h("tr", {}, h("th", {}, "Server"), METRICS.map(m => h("th", {}, m.label)), h("th", {}, ""))), body)),
+      h("thead", {}, h("tr", {}, single ? null : h("th", {}, "Server"), METRICS.map(m => h("th", {}, m.label)), h("th", {}, ""))), body)),
     note);
 
   async function refresh() {
@@ -50,13 +53,13 @@ export function peaksCard(servers, isOnline) {
 
   function render() {
     const list = servers();
-    if (!list.length) { body.replaceChildren(h("tr", {}, h("td", { colspan: METRICS.length + 2 }, empty("No servers", "")))); return; }
+    if (!list.length) { body.replaceChildren(h("tr", {}, h("td", { colspan: METRICS.length + 1 + lead }, empty("No servers", "")))); return; }
     body.replaceChildren(...list.map(s => {
       const d = data.get(s.id);
       const err = !d ? "Loading…" : d.error ? errText(s, d.error) : null;
-      if (err) return h("tr", { class: "off" }, h("td", {}, s.name), h("td", { colspan: METRICS.length + 1, class: "muted" }, err));
+      if (err) return h("tr", { class: "off" }, single ? null : h("td", {}, s.name), h("td", { colspan: METRICS.length + 1, class: "muted" }, err));
       return h("tr", {},
-        h("td", {}, h("a", { class: "cell-main", href: `#/${encodeURIComponent(s.id)}/overview` }, s.name)),
+        single ? null : h("td", {}, h("a", { class: "cell-main", href: `#/${encodeURIComponent(s.id)}/overview` }, s.name)),
         METRICS.map(m => peakCell(m, d[m.key]?.[0])),
         h("td", { class: "num" }, h("button", { type: "button", class: "ghost sm", onclick: () => details(s, d) }, "All peaks")));
     }));

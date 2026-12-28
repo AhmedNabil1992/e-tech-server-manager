@@ -228,6 +228,8 @@ type targetInput struct {
 	Env        []envInput `json:"env"` // added to the app's shared variables
 	TimeoutMin int        `json:"timeoutMin"`
 	Auto       bool       `json:"auto"`
+	// PeaksWhileDeploying records peaks during deploys too.
+	PeaksWhileDeploying bool `json:"peaksWhileDeploying"`
 }
 
 // maxTargets is how many servers and folders one app can deploy to.
@@ -412,6 +414,7 @@ func (in *targetInput) check(snap *store.State, appID, self string) error {
 func (in *targetInput) apply(a *store.App, t *store.AppTarget) error {
 	t.Server, t.Dir, t.Command, t.EnvFile = in.Server, in.Dir, in.Command, in.EnvFile
 	t.TimeoutMin, t.Auto = in.TimeoutMin, in.Auto
+	t.PeaksWhileDeploying = in.PeaksWhileDeploying
 	t.Env = applyEnv(t.Env, in.Env)
 	return checkMerged(a, t)
 }

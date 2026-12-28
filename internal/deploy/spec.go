@@ -32,6 +32,8 @@ type Spec struct {
 	TimeoutMin int      `json:"timeoutMin"`
 	Trigger    string   `json:"trigger"` // manual | webhook | poll | redeploy
 	User       string   `json:"user,omitempty"`
+	// PausePeaks asks the server to record no usage peaks while this deploy runs.
+	PausePeaks bool `json:"pausePeaks,omitempty"`
 }
 
 // EnvVar is an environment variable of the deploy command.

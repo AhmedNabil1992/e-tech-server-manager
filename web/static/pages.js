@@ -4,6 +4,8 @@ import {
   api, node, nodePath, href, current, ApiError, bytes, rate, pct, duration, ago, daysLeft, toast, fail, busy, confirmDialog, drawer, badge,
   empty, field, check, meter, poll, streamInto,
 } from "./lib.js";
+import { peaksCard } from "./peaks.js";
+import { serverApps } from "./apps.js";
 
 const RANGES = [["1h", "1 hour"], ["6h", "6 hours"], ["24h", "24 hours"], ["168h", "7 days"]];
 
@@ -47,11 +49,16 @@ export function overview(root, app) {
   };
   const chartGrid = h("div", { class: "grid grid-2" }, Object.values(charts).map(c => h("div", { class: "card" }, c.el)));
   const rangeSeg = segmented(RANGES, range, v => { range = v; loadCharts(); });
+  const sid = current.id;
+  const server = () => app.servers.find(s => s.id === sid) || { id: sid, name: current.name || sid };
+  // An unreachable server is explained by the request's own error.
+  const peaks = peaksCard(() => [server()], () => true, { single: true });
+  const apps = serverApps(sid);
   root.append(h("div", { class: "page" },
     pageHead("Overview", null),
-    alertsBox, tiles,
+    alertsBox, tiles, apps.el,
     h("div", { class: "row" }, h("span", { class: "muted small" }, "History"), rangeSeg),
-    chartGrid));
+    chartGrid, peaks.el));
 
   function tile(label, value, unit, foot, bar) {
     return h("div", { class: "card tile" }, h("div", { class: "tile-label" }, label),
@@ -99,7 +106,8 @@ export function overview(root, app) {
 
   const s1 = poll(load, 15000);
   const s2 = poll(loadCharts, 30000);
-  return () => { s1(); s2(); Object.values(charts).forEach(c => c.destroy()); };
+  const s3 = poll(peaks.refresh, 60000);
+  return () => { s1(); s2(); s3(); apps.destroy(); peaks.destroy(); Object.values(charts).forEach(c => c.destroy()); };
 }
 
 // ---- Containers -------------------------------------------------------------------

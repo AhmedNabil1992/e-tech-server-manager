@@ -121,6 +121,48 @@ export function apps(root, app, id) {
   return id ? appPage(root, app, id) : appList(root, app);
 }
 
+// ---- the apps on one server ----------------------------------------------------------
+
+// serverApps is the card on a server's overview: every folder an app has there.
+// Returns { el, destroy }.
+export function serverApps(server) {
+  const body = h("div", {}, h("p", { class: "muted" }, "Loading…"));
+  const el = h("div", { class: "card" },
+    h("div", { class: "card-head" }, h("h2", {}, "Apps"), h("span", { class: "sub small" }, "Deployed to this server"),
+      h("span", { class: "spacer" }), h("a", { href: "#/apps" }, "All apps")),
+    body);
+
+  let lastSig = "", lastPaint = 0;
+  async function load() {
+    const r = await api.get("/api/apps");
+    const list = r.apps.flatMap(a => a.targets.filter(t => t.server === server).map(t => [a, t]));
+    const sig = JSON.stringify(list);
+    if (sig !== lastSig || Date.now() - lastPaint > 60000) { lastSig = sig; lastPaint = Date.now(); render(list); }
+  }
+
+  function render(list) {
+    if (!list.length) {
+      body.replaceChildren(empty("No apps on this server", "Add this server to an app to deploy it here.", h("a", { href: "#/apps" }, "Open Apps")));
+      return;
+    }
+    body.replaceChildren(h("div", { class: "table-wrap" }, h("table", {},
+      h("thead", {}, h("tr", {}, h("th", {}, "App"), h("th", {}, "Folder"), h("th", {}, "Status"), h("th", {}, "Deploys"), h("th", {}, h("span", { hidden: true }, "Actions")))),
+      h("tbody", {}, list.map(([a, t]) => h("tr", {},
+        h("td", {}, h("a", { href: appHref(a.id), class: "cell-main", title: a.repo }, a.name),
+          h("div", { class: "cell-sub mono" }, a.branch)),
+        h("td", { class: "mono small" }, t.dir),
+        h("td", {}, runBadge(t),
+          t.at ? h("div", { class: "cell-sub" }, `Last success ${ago(Date.parse(t.at) / 1000)}`) : null,
+          t.last?.state === "failed" ? h("div", { class: "error-text small" }, t.last.message || "the deploy failed") : null),
+        h("td", { class: "small" }, !t.auto ? h("span", { class: "muted" }, "By hand") : a.autoDeploy ? "On every push" : h("span", { class: "muted" }, "Paused for the app")),
+        h("td", {}, h("div", { class: "actions" },
+          h("button", { class: "ghost sm", type: "button", disabled: running(t) ? true : null, "aria-label": `Deploy ${a.name} to ${t.dir}`,
+            onclick: e => busy(e.currentTarget, () => deployAndWatch(a, t, load)) }, "Deploy")))))))));
+  }
+
+  return { el, destroy: poll(load, 5000) };
+}
+
 // ---- the list ------------------------------------------------------------------------
 
 function appList(root, app) {
@@ -466,6 +508,7 @@ function targetDialog(a, t, app, done) {
   const command = h("textarea", { rows: "3", spellcheck: "false", class: "mono" }, t?.command || DEFAULT_COMMAND);
   const auto = h("input", { type: "checkbox", checked: t ? !!t.auto : true });
   const timeout = h("input", { type: "number", min: "1", max: "120", value: String(t?.timeoutMin || 20) });
+  const pausePeaks = h("input", { type: "checkbox", checked: !t?.peaksWhileDeploying });
   const envFile = h("textarea", { rows: "6", spellcheck: "false", class: "mono", placeholder: "DATABASE_URL=…\nSECRET_KEY=…" }, t?.envFile || "");
 
   let env = envEditor(t?.env || []);
@@ -502,6 +545,7 @@ function targetDialog(a, t, app, done) {
       const o = a.targets.find(x => x.id === from.value);
       if (!o) return;
       command.value = o.command; envFile.value = o.envFile || ""; timeout.value = String(o.timeoutMin || 20); auto.checked = !!o.auto;
+      pausePeaks.checked = !o.peaksWhileDeploying;
       const plain = (o.env || []).filter(e => !e.secret);
       const secrets = (o.env || []).filter(e => e.secret).map(e => e.name);
       env = envEditor(plain);
@@ -526,6 +570,7 @@ function targetDialog(a, t, app, done) {
       field("Deploy command", command, "runs in the folder after every checkout"),
       h("p", { class: "muted small" }, "It runs in a container with git, bash and the docker CLI (compose included), talking to the server's Docker. Lines run in order and the deploy stops at the first that fails. Use the docker CLI, not host tools like systemctl. MG_COMMIT, MG_BRANCH, MG_DIR and MG_SERVER are set."),
       h("div", { class: "form-row" }, check("Deploy on every push", auto, "and when polling finds a new commit"), field("Time limit (minutes)", timeout)),
+      check("Pause peak recording while deploying", pausePeaks, "a build's load is not counted as this server's peak"),
       envBox, fileBox),
     h("div", { class: "modal-foot" }, err,
       h("div", { class: "form-actions" }, h("button", { type: "button", onclick: m.close }, "Cancel"), save)));
@@ -538,7 +583,8 @@ function targetDialog(a, t, app, done) {
     e.preventDefault(); err.textContent = "";
     if (!checkDir()) { dir.focus(); return; }
     const payload = { server: server.value, dir: dir.value.trim(), command: command.value, envFile: envFile.value,
-      env: env.value(), timeoutMin: Number(timeout.value), auto: auto.checked };
+      env: env.value(), timeoutMin: Number(timeout.value), auto: auto.checked,
+      peaksWhileDeploying: !pausePeaks.checked };
     await busy(save, async () => {
       try {
         const base = `/api/apps/${encodeURIComponent(a.id)}/targets`;

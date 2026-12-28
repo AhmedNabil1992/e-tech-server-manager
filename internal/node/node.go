@@ -54,6 +54,10 @@ func New(ctx context.Context, d Deps) *Node {
 		al: d.Alerts, bg: ctx, started: time.Now(), version: d.Version}
 	n.selfID, _ = os.Hostname()
 	n.runs = deploy.NewRunner(d.Docker, d.Config.RunnerImage, n.hostSocket)
+	if n.col != nil {
+		// Before the caller starts the collector, so it is never read while being set.
+		n.col.PeaksPaused = n.runs.PeaksPaused
+	}
 	go n.collectUpdate()
 	go n.runs.Run(ctx)
 	return n
