@@ -85,6 +85,7 @@ func CheckEnv(vars []EnvVar) error {
 
 // Run states.
 const (
+	StateWaiting   = "waiting"  // behind another copy of the app on the same server
 	StateStarting  = "starting" // the core is asking the server to start it
 	StateRunning   = "running"
 	StateSucceeded = "succeeded"

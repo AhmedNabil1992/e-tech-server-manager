@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -48,7 +49,8 @@ type Manager struct {
 	bg     context.Context
 
 	mu         sync.Mutex
-	jobs       map[string]*job // by app|target
+	jobs       map[string]*job            // by app|target
+	lanes      map[string][]chan struct{} // by app|server: the turns not over yet, oldest first
 	polling    map[string]bool
 	deliveries map[string]time.Time // app|delivery ID of webhooks already handled
 
@@ -77,15 +79,83 @@ type request struct {
 	// word: a webhook deploys the branch's tip as the git host reports it, and Expect
 	// only says which tip to wait for (see tip).
 	Expect string
+	// prev is the outcome before a deploy that this one replaced while it waited.
+	prev string
 }
 
 type job struct {
-	server string   // where the target lives
-	next   *request // the newest deploy asked for while this one runs
+	server string        // where the target lives
+	next   *request      // the newest deploy asked for while this one runs
+	stop   chan struct{} // set while the job waits for its turn; closed to give up
+}
+
+// drop forgets what the job has not started yet: the queued deploy, and the one
+// waiting for its turn. It reports whether one was waiting. The caller holds mu.
+func (j *job) drop() bool {
+	j.next = nil
+	if j.stop == nil {
+		return false
+	}
+	close(j.stop)
+	j.stop = nil
+	return true
+}
+
+// turn is a deploy's place among those of its app on one server. Every deploy takes
+// one, so that the order is the one they were asked for in.
+type turn struct {
+	lane  string
+	after []chan struct{} // the turns before it, each closed when over
+	done  chan struct{}
+}
+
+// takeTurn lines up behind the app's other deploys on server. The caller holds mu.
+func (m *Manager) takeTurn(app, server string) *turn {
+	t := &turn{lane: key(app, server), done: make(chan struct{})}
+	t.after = slices.Clone(m.lanes[t.lane])
+	m.lanes[t.lane] = append(m.lanes[t.lane], t.done)
+	return t
+}
+
+// endTurn lets the next ones go. The caller holds mu.
+func (m *Manager) endTurn(t *turn) {
+	close(t.done)
+	left := slices.DeleteFunc(m.lanes[t.lane], func(c chan struct{}) bool { return c == t.done })
+	if len(left) == 0 {
+		delete(m.lanes, t.lane)
+		return
+	}
+	m.lanes[t.lane] = left
+}
+
+// come reports whether every turn before t is over.
+func (t *turn) come() bool {
+	for _, c := range t.after {
+		select {
+		case <-c:
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// wait blocks until t has come. It reports false if stop or ctx ended the wait.
+func (t *turn) wait(ctx context.Context, stop <-chan struct{}) bool {
+	for _, c := range t.after {
+		select {
+		case <-c:
+		case <-stop:
+			return false
+		case <-ctx.Done():
+			return false
+		}
+	}
+	return true
 }
 
 func NewManager(ctx context.Context, st *store.Store, c Caller, n Notifier) *Manager {
-	return &Manager{st: st, call: c, notify: n, bg: ctx, jobs: map[string]*job{}, polling: map[string]bool{},
+	return &Manager{st: st, call: c, notify: n, bg: ctx, jobs: map[string]*job{}, lanes: map[string][]chan struct{}{}, polling: map[string]bool{},
 		deliveries: map[string]time.Time{}, commits: map[string]commitsSeen{}, reading: map[string]bool{}}
 }
 
@@ -154,25 +224,32 @@ func (m *Manager) start(appID, server, target string, req request, watch string)
 		return
 	}
 	m.jobs[k] = &job{server: server}
+	tn := m.takeTurn(appID, server)
 	m.mu.Unlock()
 	go func() {
+		replaced := false
 		if watch != "" {
 			m.follow(appID, target, watch)
 		} else {
-			m.once(appID, target, req)
+			replaced = m.once(appID, target, req, tn)
 		}
 		for {
 			m.mu.Lock()
 			j := m.jobs[k]
 			if j.next == nil {
+				m.endTurn(tn)
 				delete(m.jobs, k)
 				m.mu.Unlock()
 				return
 			}
 			req = *j.next
 			j.next = nil
+			if !replaced { // a deploy that replaced a waiting one keeps its turn
+				m.endTurn(tn)
+				tn = m.takeTurn(appID, server)
+			}
 			m.mu.Unlock()
-			m.once(appID, target, req)
+			replaced = m.once(appID, target, req, tn)
 		}
 	}()
 }
@@ -268,17 +345,23 @@ func MergeEnv(base, over []EnvVar) []EnvVar {
 	return out
 }
 
-func (m *Manager) once(appID, target string, req request) {
+// once runs one deploy to its end, when its turn tn has come unless the app deploys in
+// parallel. It reports true if it did not start because a newer request, now the job's
+// next, came in while it waited.
+func (m *Manager) once(appID, target string, req request, tn *turn) (replaced bool) {
 	ctx := m.bg
 	snap := m.st.Snapshot()
 	a := snap.App(appID)
 	if a == nil || a.Target(target) == nil {
-		return
+		return false
 	}
 	t := a.Target(target)
 	server := t.Server
 	dir := SharedDir(a, t)
 	prev := m.previousState(appID, target)
+	if prev == "" {
+		prev = req.prev
+	}
 	commit := req.Commit
 	if commit == "" {
 		// Name the commit up front, so every server gets the same one. If the git host
@@ -296,6 +379,42 @@ func (m *Manager) once(appID, target string, req request) {
 		}
 	}
 	ref := store.AppRunRef{State: StateStarting, Commit: commit, Trigger: req.Trigger, Started: time.Now()}
+	if !a.Parallel && !tn.come() {
+		k, stop := key(appID, target), make(chan struct{})
+		m.mu.Lock()
+		m.jobs[k].stop = stop
+		m.mu.Unlock()
+		ref.State, ref.Message = StateWaiting, "Waiting for the app's other copy on this server to finish deploying"
+		m.setLast(appID, target, ref)
+		tn.wait(ctx, stop)
+		if ctx.Err() != nil {
+			return false // still waiting in the store: Resume picks it up
+		}
+		m.mu.Lock()
+		j := m.jobs[k]
+		dropped := j.stop == nil
+		j.stop = nil
+		if !dropped && j.next != nil {
+			j.next.prev = prev
+			m.mu.Unlock()
+			return true
+		}
+		m.mu.Unlock()
+		if dropped {
+			ref.State, ref.Message, ref.Finished = StateCanceled, "Canceled before it started", time.Now()
+			m.setLast(appID, target, ref)
+			m.report(a.Name, server, dir, ref, prev)
+			return false
+		}
+		// The app may have been changed meanwhile: deploy it as it is now.
+		snap = m.st.Snapshot()
+		if a = snap.App(appID); a == nil || a.Target(target) == nil {
+			return false
+		}
+		t = a.Target(target)
+		server, dir = t.Server, SharedDir(a, t)
+		ref.State, ref.Message, ref.Started = StateStarting, "", time.Now()
+	}
 	m.setLast(appID, target, ref)
 	spec := SpecFor(a, t, m.call.Name(server), commit, req.Trigger, req.User)
 	limit := time.Duration(max(t.TimeoutMin, 1)) * time.Minute
@@ -314,7 +433,7 @@ func (m *Manager) once(appID, target string, req request) {
 		m.setLast(appID, target, ref)
 		select {
 		case <-ctx.Done():
-			return
+			return false
 		case <-time.After(10 * time.Second):
 		}
 	}
@@ -322,11 +441,12 @@ func (m *Manager) once(appID, target string, req request) {
 		ref.State, ref.Message, ref.Finished = StateFailed, "Could not start: "+err.Error(), time.Now()
 		m.setLast(appID, target, ref)
 		m.report(a.Name, server, dir, ref, prev)
-		return
+		return false
 	}
 	ref.ID, ref.State, ref.Message = run.ID, StateRunning, ""
 	m.setLast(appID, target, ref)
 	m.watch(ctx, a.Name, appID, server, target, dir, ref, limit, prev)
+	return false
 }
 
 // tip reads the commit at the tip of a's branch ("" if the git host cannot be read).
@@ -469,12 +589,13 @@ func (m *Manager) report(name, server, dir string, ref store.AppRunRef, prev str
 	}
 }
 
-// Resume follows the deploys that were running when the core stopped.
+// Resume follows the deploys that were running when the core stopped, then lines up
+// again those that were waiting for them.
 func (m *Manager) Resume() {
 	snap := m.st.Snapshot()
 	for _, a := range snap.Apps {
 		for _, t := range a.Targets {
-			if t.Last == nil || Finished(t.Last.State) {
+			if t.Last == nil || Finished(t.Last.State) || t.Last.State == StateWaiting {
 				continue
 			}
 			if t.Last.ID == "" {
@@ -486,9 +607,16 @@ func (m *Manager) Resume() {
 			m.start(a.ID, t.Server, t.ID, request{}, t.Last.ID)
 		}
 	}
+	for _, a := range snap.Apps {
+		for _, t := range a.Targets {
+			if t.Last != nil && t.Last.State == StateWaiting {
+				m.start(a.ID, t.Server, t.ID, request{Commit: t.Last.Commit, Trigger: t.Last.Trigger}, "")
+			}
+		}
+	}
 }
 
-// Cancel stops an app's running deploy on one target.
+// Cancel stops an app's running deploy on one target, or the one waiting for its turn.
 func (m *Manager) Cancel(ctx context.Context, appID, target string) error {
 	snap := m.st.Snapshot()
 	a := snap.App(appID)
@@ -496,10 +624,14 @@ func (m *Manager) Cancel(ctx context.Context, appID, target string) error {
 		return errors.New("app or server not found")
 	}
 	m.mu.Lock()
+	waiting := false
 	if j := m.jobs[key(appID, target)]; j != nil {
-		j.next = nil // a cancel also drops what was queued
+		waiting = j.drop() // a cancel also drops what was queued
 	}
 	m.mu.Unlock()
+	if waiting {
+		return nil
+	}
 	t := a.Target(target)
 	if t.Last == nil || t.Last.ID == "" || Finished(t.Last.State) {
 		return errors.New("nothing is deploying there")
@@ -516,7 +648,7 @@ func (m *Manager) Forget(appID string, gone []Gone, all bool) {
 	m.mu.Lock()
 	for _, g := range gone {
 		if j := m.jobs[key(appID, g.ID)]; j != nil {
-			j.next = nil
+			j.drop()
 		}
 	}
 	m.mu.Unlock()
@@ -544,7 +676,7 @@ func (m *Manager) DropServer(server string) {
 	m.mu.Lock()
 	for _, j := range m.jobs {
 		if j.server == server {
-			j.next = nil
+			j.drop()
 		}
 	}
 	m.mu.Unlock()

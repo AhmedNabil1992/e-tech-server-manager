@@ -18,6 +18,7 @@ function targetState(t) {
   if (t.missing) return ["critical", "Server removed"];
   if (!l) return t.deployed ? ["good", `Deployed ${short(t.deployed)}`] : ["idle", "Not deployed yet"];
   switch (l.state) {
+    case "waiting": return ["warning", "Waiting its turn"];
     case "starting": return ["warning", "Starting…"];
     case "running": return ["warning", `Deploying ${short(l.commit) || "…"}`];
     case "succeeded": return ["good", `Deployed ${short(l.commit)}`];
@@ -91,7 +92,8 @@ function targetsSummary(a) {
   return parts.join(" · ");
 }
 
-const running = t => t.last && (t.last.state === "starting" || t.last.state === "running");
+const waiting = t => t.last?.state === "waiting"; // behind the app's other copy on the same server
+const running = t => t.last && (waiting(t) || t.last.state === "starting" || t.last.state === "running");
 const triggerText = { manual: "by hand", webhook: "on push", poll: "new commit found", redeploy: "redeploy" };
 
 // label names a target: its server, and its folder when the app has another target
@@ -227,8 +229,9 @@ function appList(root, app) {
 async function deployNow(a, targets, done, commit) {
   const list = targets || a.targets;
   const where = list.map(t => `${t.name} (${t.dir})`).join(", ");
+  const inTurn = !a.parallel && new Set(list.map(t => t.server)).size < list.length;
   if (!await confirmDialog({ title: commit ? `Deploy ${short(commit)} of ${a.name}?` : `Deploy ${a.name}?`, confirm: "Deploy",
-    body: `${commit ? `Commit ${short(commit)}` : `The newest commit of ${a.branch}`} is checked out on ${where}, then each one's deploy command runs there.` })) return false;
+    body: `${commit ? `Commit ${short(commit)}` : `The newest commit of ${a.branch}`} is checked out on ${where}, then each one's deploy command runs there.${inTurn ? " Copies on the same server deploy one by one." : ""}` })) return false;
   try {
     const r = await api.post(`/api/apps/${encodeURIComponent(a.id)}/deploy`, { targets: targets ? targets.map(t => t.id) : [], commit: commit || "" });
     toast(`Deploying ${a.name} to ${r.servers} place${r.servers > 1 ? "s" : ""}`);
@@ -326,11 +329,11 @@ function appPage(root, app, id) {
         h("td", {}, runBadge(t),
           t.last?.message && t.last.state !== "succeeded" ? h("div", { class: t.last.state === "failed" ? "error-text" : "cell-sub" }, t.last.message) : null,
           t.queued ? h("div", { class: "cell-sub" }, `then ${t.queued === "latest" ? "the latest commit" : short(t.queued)}`) : null,
-          t.last ? h("div", { class: "cell-sub" }, `${triggerText[t.last.trigger] || t.last.trigger || ""} · started ${ago(t.last.started)}`) : null,
+          t.last ? h("div", { class: "cell-sub" }, `${triggerText[t.last.trigger] || t.last.trigger || ""} · ${waiting(t) ? "queued" : "started"} ${ago(t.last.started)}`) : null,
           t.deployed && t.last?.state !== "succeeded" ? h("div", { class: "cell-sub" }, `running ${short(t.deployed)} since ${ago(t.at)}`) : null),
         h("td", {}, h("div", { class: "actions" },
           t.missing ? null : act("Deploy", () => deployAndWatch(a, t, reload), "", `Deploy to ${lbl}`),
-          running(t) && t.last.id ? act("Cancel", () => cancel(t), "danger", `Cancel the deploy on ${lbl}`) : null,
+          running(t) && (t.last.id || waiting(t)) ? act("Cancel", () => cancel(t), "danger", `Cancel the deploy on ${lbl}`) : null,
           t.last?.id && !t.missing ? act("Log", async () => runLog(t.server, lbl, t.last.id), "", `Last deploy log on ${lbl}`) : null,
           t.missing ? null : act("History", async () => history(a, t, reload), "", `Deploy history on ${lbl}`),
           act("Edit", async () => targetDialog(a, t, app, saved => { a = saved; reload(); }), "", `Edit ${lbl}`),
@@ -342,7 +345,8 @@ function appPage(root, app, id) {
 
   async function cancel(t) {
     if (!await confirmDialog({ title: `Cancel the deploy on ${label(a, t)}?`, danger: true, confirm: "Cancel deploy",
-      body: "The deploy is stopped where it is. Whatever its command already did stays done: containers it started keep running." })) return;
+      body: waiting(t) ? "It has not started yet: nothing changes on the server."
+        : "The deploy is stopped where it is. Whatever its command already did stays done: containers it started keep running." })) return;
     try { await api.post(`/api/apps/${encodeURIComponent(a.id)}/cancel`, { target: t.id }); toast("Canceled"); } catch (e) { fail(e); }
     reload();
   }
@@ -681,6 +685,7 @@ async function watchNewRun(appID, targetID, before, name) {
     if (!l || (l.id === before?.id && l.started === before?.started)) continue;
     if (l.id && l.id !== before?.id) { runLog(t.server, name, l.id); return; }
     if (isFinished(l.state)) return; // it could not start: the app shows why
+    if (waiting(t)) { toast(`${name} deploys after the app's other copy on that server`); return; }
   }
 }
 
@@ -772,6 +777,7 @@ function editApp(a, app, done, copy = false) {
   const env = envEditor(a?.env || []);
   const pollOn = h("input", { type: "checkbox", checked: !!a?.poll });
   const pollMin = h("input", { type: "number", min: "1", max: "1440", value: String(a?.pollMinutes || 2) });
+  const oneByOne = h("input", { type: "checkbox", checked: !a?.parallel });
   const clearHosts = h("input", { type: "checkbox" });
 
   const syncAuth = () => {
@@ -798,6 +804,8 @@ function editApp(a, app, done, copy = false) {
     h("fieldset", {}, h("legend", {}, "Find new commits"),
       h("p", { class: "muted small" }, "Pushes arrive by webhook (set up on the app's page). Polling works without any inbound access."),
       h("div", { class: "row" }, check("Also check the branch every", pollOn), pollMin, h("span", {}, "minutes"))),
+    h("fieldset", {}, h("legend", {}, "Copies on the same server"),
+      check("Deploy one by one", oneByOne, "When the app is on a server more than once, each copy waits for the one before it to finish. Different servers still deploy at the same time.")),
     err, h("div", { class: "form-actions" }, h("button", { type: "button", onclick: () => dr.close() }, "Cancel"), save));
   pollMin.style.width = "90px";
   if (copy) form.prepend(h("p", { class: "muted small" }, `A new app with the repository, access and shared variables of ${a.name}, its token and secret values included. Its servers are not copied, since a copy in the same folders would overwrite ${a.name}: add them on the new app's page, in other folders.`));
@@ -809,7 +817,7 @@ function editApp(a, app, done, copy = false) {
     e.preventDefault(); err.textContent = "";
     const payload = {
       name: name.value.trim(), repo: repo.value.trim(), branch: branch.value.trim(), auth: authSel.value, token: token.value.trim(),
-      env: env.value(), poll: pollOn.checked, pollMinutes: Number(pollMin.value), clearKnownHosts: clearHosts.checked, copyFrom: copy ? a.id : "",
+      env: env.value(), poll: pollOn.checked, pollMinutes: Number(pollMin.value), parallel: !oneByOne.checked, clearKnownHosts: clearHosts.checked, copyFrom: copy ? a.id : "",
     };
     await busy(save, async () => {
       try {

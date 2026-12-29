@@ -459,8 +459,8 @@ func TestOfTarget(t *testing.T) {
 	}
 }
 
-// TestTwoTargetsOnOneServer: two folders of one app on one server deploy side by side,
-// each with its own spec, queue and recorded state.
+// TestTwoTargetsOnOneServer: with Parallel set, two folders of one app on one server
+// deploy side by side, each with its own spec, queue and recorded state.
 func TestTwoTargetsOnOneServer(t *testing.T) {
 	watchEvery = 20 * time.Millisecond
 	repo, _ := fakeGit(t, shaA)
@@ -470,7 +470,7 @@ func TestTwoTargetsOnOneServer(t *testing.T) {
 	}
 	prod, stag := tg("local", false), tg("local", false)
 	prod.ID, stag.ID, stag.Dir = "prod1234", "stag1234", "/opt/apps/staging"
-	app := store.App{ID: "two12345", Name: "site", Repo: repo, Branch: "master", Auth: "none", Targets: []store.AppTarget{prod, stag}}
+	app := store.App{ID: "two12345", Name: "site", Repo: repo, Branch: "master", Auth: "none", Parallel: true, Targets: []store.AppTarget{prod, stag}}
 	_ = st.Update(func(s *store.State) error { s.Apps = []store.App{app}; return nil })
 	fs := &fakeServers{runs: map[string]*Run{}}
 	m := newTestManager(t, st, fs)
@@ -1113,4 +1113,128 @@ func TestAutoPaused(t *testing.T) {
 		t.Fatalf("spec %+v", s)
 	}
 	fs.finish(StateSucceeded)
+}
+
+// oneByOne is an app with the copies c1, c2 and c3 on one server and "web2" on another.
+func oneByOne(t *testing.T) (*store.Store, *fakeServers, func(id string) store.AppRunRef) {
+	t.Helper()
+	watchEvery = 10 * time.Millisecond
+	repo, _ := fakeGit(t, shaA)
+	st, err := store.Open(filepath.Join(t.TempDir(), "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var list []store.AppTarget
+	for _, id := range []string{"c1", "c2", "c3"} {
+		c := tg("local", true)
+		c.ID, c.Dir = id, "/opt/apps/"+id
+		list = append(list, c)
+	}
+	app := store.App{ID: "seq12345", Name: "site", Repo: repo, Branch: "master", Auth: "none", Targets: append(list, tg("web2", true))}
+	if err := st.Update(func(s *store.State) error { s.Apps = []store.App{app}; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	return st, &fakeServers{runs: map[string]*Run{}}, func(id string) store.AppRunRef {
+		snap := st.Snapshot()
+		if l := snap.App("seq12345").Target(id).Last; l != nil {
+			return *l
+		}
+		return store.AppRunRef{}
+	}
+}
+
+func started(fs *fakeServers) string {
+	var ids []string
+	for _, s := range fs.specs() {
+		ids = append(ids, s.Target)
+	}
+	return strings.Join(ids, " ")
+}
+
+// TestOneByOne: by default the copies on one server deploy in order, each after the one
+// before it ended, failed or not. Another server does not wait for them.
+func TestOneByOne(t *testing.T) {
+	st, fs, last := oneByOne(t)
+	m := newTestManager(t, st, fs)
+	if _, err := m.Deploy("seq12345", nil, shaA, "manual", "me"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the first copy and the other server", func() bool {
+		return len(fs.specs()) == 2 && last("c2").State == StateWaiting && last("c3").State == StateWaiting
+	})
+	if s := started(fs); !strings.Contains(s, "c1") || !strings.Contains(s, "web2") {
+		t.Fatalf("started %s", s)
+	}
+	time.Sleep(50 * time.Millisecond)
+	if n := len(fs.specs()); n != 2 {
+		t.Fatalf("%d deploys started before the first ended", n)
+	}
+	fs.finish(StateFailed)
+	waitFor(t, "the second copy", func() bool { return len(fs.specs()) == 3 })
+	if s := started(fs); !strings.HasSuffix(s, " c2") || last("c3").State != StateWaiting {
+		t.Fatalf("started %s, c3 %+v", s, last("c3"))
+	}
+	fs.finish(StateSucceeded)
+	waitFor(t, "the third copy", func() bool { return strings.HasSuffix(started(fs), " c3") })
+	fs.finish(StateSucceeded)
+	waitFor(t, "the end", func() bool { return last("c3").State == StateSucceeded })
+	waitFor(t, "the lanes to clear", func() bool { m.mu.Lock(); defer m.mu.Unlock(); return len(m.lanes) == 0 })
+}
+
+// TestOneByOneCancelAndReplace: a waiting copy can be canceled, which lets the ones
+// behind it go in order, and a newer request replaces the one that waits.
+func TestOneByOneCancelAndReplace(t *testing.T) {
+	st, fs, last := oneByOne(t)
+	m := newTestManager(t, st, fs)
+	copies := []string{"c1", "c2", "c3"}
+	if _, err := m.Deploy("seq12345", copies, shaA, "manual", "me"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "two to wait", func() bool {
+		return len(fs.specs()) == 1 && last("c2").State == StateWaiting && last("c3").State == StateWaiting
+	})
+	if err := m.Cancel(context.Background(), "seq12345", "c2"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the cancel", func() bool { return last("c2").State == StateCanceled })
+	if _, err := m.Deploy("seq12345", []string{"c3"}, shaB, "manual", "me"); err != nil {
+		t.Fatal(err)
+	}
+	if s := started(fs); s != "c1" {
+		t.Fatalf("started %s: a cancel must not let c3 pass c1", s)
+	}
+	fs.finish(StateSucceeded)
+	waitFor(t, "c3", func() bool { return len(fs.specs()) == 2 })
+	if s := fs.specs()[1]; s.Target != "c3" || s.Commit != shaB {
+		t.Fatalf("spec %+v", s)
+	}
+	fs.finish(StateSucceeded)
+	waitFor(t, "the end", func() bool { return last("c3").State == StateSucceeded })
+	time.Sleep(30 * time.Millisecond)
+	if s := started(fs); s != "c1 c3" {
+		t.Fatalf("started %s", s)
+	}
+}
+
+// TestOneByOneResume: after a restart of the core, a waiting copy still deploys, after
+// the one that was running.
+func TestOneByOneResume(t *testing.T) {
+	st, fs, last := oneByOne(t)
+	fs.runs["old1"] = &Run{ID: "old1", Commit: shaA, State: StateRunning}
+	_ = st.Update(func(s *store.State) error {
+		a := s.App("seq12345")
+		a.Target("c1").Last = &store.AppRunRef{State: StateWaiting, Commit: shaA, Trigger: "webhook"}
+		a.Target("c2").Last = &store.AppRunRef{ID: "old1", State: StateRunning, Commit: shaA}
+		return nil
+	})
+	m := newTestManager(t, st, fs)
+	m.Resume()
+	time.Sleep(50 * time.Millisecond)
+	if n := len(fs.specs()); n != 0 {
+		t.Fatalf("%d started while the old run goes on", n)
+	}
+	fs.finish(StateSucceeded)
+	waitFor(t, "the waiting copy", func() bool { return started(fs) == "c1" })
+	fs.finish(StateSucceeded)
+	waitFor(t, "the end", func() bool { return last("c1").State == StateSucceeded && last("c2").State == StateSucceeded })
 }

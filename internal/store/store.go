@@ -132,6 +132,10 @@ type App struct {
 	PollError     string    `json:"pollError,omitempty"`
 	Polled        time.Time `json:"polled,omitzero"`
 
+	// Parallel deploys the app's targets on one server at the same time. Off, the
+	// default, they deploy one after the other. Servers never wait for each other.
+	Parallel bool `json:"parallel,omitempty"`
+
 	Targets []AppTarget `json:"targets"`
 	Created time.Time   `json:"created"`
 	Updated time.Time   `json:"updated"`
@@ -169,7 +173,7 @@ type AppTarget struct {
 type AppRunRef struct {
 	ID       string    `json:"id"`
 	Commit   string    `json:"commit,omitempty"`
-	State    string    `json:"state"` // starting | running | succeeded | failed | canceled
+	State    string    `json:"state"` // waiting | starting | running | succeeded | failed | canceled
 	Message  string    `json:"message,omitempty"`
 	Trigger  string    `json:"trigger,omitempty"`
 	Started  time.Time `json:"started,omitzero"`

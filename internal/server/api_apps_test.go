@@ -161,3 +161,20 @@ func TestAppCopy(t *testing.T) {
 		t.Errorf("secrets sent to another host: %+v", b)
 	}
 }
+
+// TestAppParallel: copies on one server deploy one by one unless the app says otherwise.
+func TestAppParallel(t *testing.T) {
+	a := &store.App{}
+	for body, want := range map[string]bool{`{"auth":"none"}`: false, `{"auth":"none","parallel":true}`: true} {
+		var in appInput
+		if err := json.Unmarshal([]byte(body), &in); err != nil {
+			t.Fatal(err)
+		}
+		if err := in.apply(a); err != nil {
+			t.Fatal(err)
+		}
+		if a.Parallel != want {
+			t.Errorf("%s: got %v", body, a.Parallel)
+		}
+	}
+}

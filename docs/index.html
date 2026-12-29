@@ -841,13 +841,14 @@ sudo docker ps --format '{{.Names}}\t{{.Ports}}' | grep -E 'mg-agent-nginx|mg-se
     </li>
     <li><span class="t">Variables for every server <span class="pill">optional</span></span><p>Set for every server's deploy command (see <a href="#add-target">variables</a> below).</p></li>
     <li><span class="t">Polling <span class="pill">optional</span></span><p>See <a href="#deploy-push">Deploy on push</a>.</p></li>
+    <li><span class="t">Deploy one by one</span><p>On by default. When the app is on the same server more than once, each copy there waits for the one before it to finish, whether that one succeeded or failed. <span class="ui">Cancel</span> takes a waiting copy out of the line. Off: they deploy at the same time. Different servers always deploy at the same time.</p></li>
   </ol>
   <p>Saving opens the app's own page. Press <span class="ui">Test access</span> there to check that the gate can read the branch.</p>
 
   <h3 id="app-page">The app's page<a class="anchor" href="#app-page">#</a></h3>
   <p>The Apps list shows every app with its servers, folders and last result; <span class="ui">Open</span> leads to the app's page, which has:</p>
   <ul>
-    <li><b>At the top:</b> <span class="ui">Deploy to all</span>, <span class="ui">Settings</span> (name, repository, branch, sign-in, shared variables, polling, and forgetting a pinned host key), <span class="ui">Duplicate</span> and <span class="ui">Delete</span>.</li>
+    <li><b>At the top:</b> <span class="ui">Deploy to all</span>, <span class="ui">Settings</span> (name, repository, branch, sign-in, shared variables, polling, deploying one by one, and forgetting a pinned host key), <span class="ui">Duplicate</span> and <span class="ui">Delete</span>.</li>
     <li><b>Servers:</b> one row per server and folder, with its last deploy, commit and whether it deploys on push. On each row: <span class="ui">Deploy</span>, <span class="ui">Cancel</span> while one runs, <span class="ui">Log</span> of the last deploy (live while it runs), <span class="ui">History</span>, <span class="ui">Edit</span> and <span class="ui">Remove</span>.</li>
     <li><b>Latest commits</b> on the branch, with a chip for each server that runs it. <span class="ui">Deploy</span> on a commit sends that commit to every server.</li>
     <li><b>Setup:</b> the deploy key, the webhook URL and secret (<span class="ui">New secret</span> replaces it), polling's last check and error, and the shared variables' names.</li>

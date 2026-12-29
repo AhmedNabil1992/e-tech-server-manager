@@ -427,6 +427,8 @@ The **Apps** page deploys git repositories to your servers: the core's own and a
    - **Public repository:** no sign-in, with the `https://` URL. Plain `http://` repositories are refused.
 
    **Variables for every server** (optional) are set for every server's deploy command (see variables below).
+
+   **Deploy one by one** (on by default) matters when the app is on the same server more than once: each copy there waits for the one before it to finish, whether that one succeeded or failed. Turn it off to deploy them at the same time. Different servers always deploy at the same time.
 2. Saving opens the app's own page. Press **Test access** there to check that the gate can read the branch.
 
 ### Add a server to the app

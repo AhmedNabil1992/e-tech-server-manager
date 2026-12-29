@@ -126,6 +126,7 @@ type appView struct {
 	AutoDeploy    bool         `json:"autoDeploy"`
 	Poll          bool         `json:"poll"`
 	PollMinutes   int          `json:"pollMinutes"`
+	Parallel      bool         `json:"parallel"` // copies on one server deploy at the same time
 	Head          string       `json:"head,omitempty"`
 	HeadSeen      time.Time    `json:"headSeen,omitzero"`
 	PollError     string       `json:"pollError,omitempty"`
@@ -161,7 +162,7 @@ func envViews(list []store.AppEnv) []envView {
 func (s *Server) appView(snap *store.State, a store.App) appView {
 	v := appView{ID: a.ID, Name: a.Name, Repo: a.Repo, Branch: a.Branch, Auth: a.Auth, KeyPub: a.KeyPub,
 		HasToken: a.Token != "", KnownHosts: a.KnownHosts, WebhookPath: "/hooks/" + a.ID, WebhookSecret: a.WebhookSecret,
-		AutoDeploy: !a.AutoPaused, Poll: a.Poll, PollMinutes: a.PollMinutes, Head: a.Head, HeadSeen: a.HeadSeen, PollError: a.PollError, Polled: a.Polled,
+		AutoDeploy: !a.AutoPaused, Poll: a.Poll, PollMinutes: a.PollMinutes, Parallel: a.Parallel, Head: a.Head, HeadSeen: a.HeadSeen, PollError: a.PollError, Polled: a.Polled,
 		Created: a.Created, Updated: a.Updated, Targets: []targetView{}, Env: envViews(a.Env)}
 	for _, t := range a.Targets {
 		tv := targetView{AppTarget: t, Env: envViews(t.Env), Queued: s.apps.Queued(a.ID, t.ID)}
@@ -213,6 +214,7 @@ type appInput struct {
 	Env             []envInput `json:"env"`   // shared by every target
 	Poll            bool       `json:"poll"`
 	PollMinutes     int        `json:"pollMinutes"`
+	Parallel        bool       `json:"parallel"` // left out: copies on one server deploy one by one
 	ClearKnownHosts bool       `json:"clearKnownHosts"`
 	// CopyFrom, on a new app, names the app it duplicates: what the panel never gets
 	// back (the token, secret values, the deploy key) is taken from that app.
@@ -327,7 +329,7 @@ func (in *appInput) apply(a *store.App) error {
 		a.Token = ""
 	}
 	a.Name, a.Repo, a.Branch, a.Auth = in.Name, in.Repo, in.Branch, in.Auth
-	a.Poll, a.PollMinutes = in.Poll, in.PollMinutes
+	a.Poll, a.PollMinutes, a.Parallel = in.Poll, in.PollMinutes, in.Parallel
 	a.Env = applyEnv(a.Env, in.Env)
 	// What one deploy gets, the shared variables and a target's own together, must fit.
 	for i := range a.Targets {
