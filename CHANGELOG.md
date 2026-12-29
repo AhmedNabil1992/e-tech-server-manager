@@ -16,6 +16,10 @@ Generated from the git history; do not edit by hand.
 
 - Fix a test that failed at random while cleaning up its temp folder (#22) ([5adb3c2](https://github.com/MagdyElsayyad/mg-server-manager/commit/5adb3c2))
 
+### Changed
+
+- Update the bundled nginx.conf together with the gate and agents (#23) ([3601c03](https://github.com/MagdyElsayyad/mg-server-manager/commit/3601c03))
+
 ## 2026-12-28
 
 ### Added
