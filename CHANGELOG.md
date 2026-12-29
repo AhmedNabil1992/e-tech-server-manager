@@ -12,6 +12,10 @@ Generated from the git history; do not edit by hand.
 - Add an All domains page that lists and edits every server's domains (#17) ([374b12b](https://github.com/MagdyElsayyad/mg-server-manager/commit/374b12b))
 - Add an app option to deploy copies on the same server one by one ([561333e](https://github.com/MagdyElsayyad/mg-server-manager/commit/561333e))
 
+### Fixed
+
+- Fix a test that failed at random while cleaning up its temp folder (#22) ([5adb3c2](https://github.com/MagdyElsayyad/mg-server-manager/commit/5adb3c2))
+
 ## 2026-12-28
 
 ### Added
