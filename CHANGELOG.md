@@ -2,6 +2,12 @@
 
 Generated from the git history; do not edit by hand.
 
+## 2026-12-30
+
+### Added
+
+- Add panel screenshots to the docs (#27) ([7fd937f](https://github.com/MagdyElsayyad/mg-server-manager/commit/7fd937f))
+
 ## 2026-12-29
 
 ### Added
