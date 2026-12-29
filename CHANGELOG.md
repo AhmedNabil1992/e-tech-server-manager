@@ -6,6 +6,7 @@ Generated from the git history; do not edit by hand.
 
 ### Added
 
+- Add a new logo and a footer with author and GitHub links (#21) ([137b2d2](https://github.com/MagdyElsayyad/mg-server-manager/commit/137b2d2))
 - Add a per-visitor rate limit and tune nginx for high traffic (#20) ([4de4b71](https://github.com/MagdyElsayyad/mg-server-manager/commit/4de4b71))
 - Add peak usage for each container, with a way to clear it (#16) ([521aeff](https://github.com/MagdyElsayyad/mg-server-manager/commit/521aeff))
 - Add an All domains page that lists and edits every server's domains (#17) ([374b12b](https://github.com/MagdyElsayyad/mg-server-manager/commit/374b12b))
