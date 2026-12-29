@@ -6,6 +6,7 @@ Generated from the git history; do not edit by hand.
 
 ### Added
 
+- Add the Memory page to the docs (#25) ([d1c8949](https://github.com/MagdyElsayyad/mg-server-manager/commit/d1c8949))
 - Add a Memory page: what holds a server's RAM and swap (#18) ([1cd3943](https://github.com/MagdyElsayyad/mg-server-manager/commit/1cd3943))
 - Add a new logo and a footer with author and GitHub links (#21) ([137b2d2](https://github.com/MagdyElsayyad/mg-server-manager/commit/137b2d2))
 - Add a per-visitor rate limit and tune nginx for high traffic (#20) ([4de4b71](https://github.com/MagdyElsayyad/mg-server-manager/commit/4de4b71))
