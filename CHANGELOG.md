@@ -2,6 +2,12 @@
 
 Generated from the git history; do not edit by hand.
 
+## 2026-12-29
+
+### Added
+
+- Add an app option to deploy copies on the same server one by one ([561333e](https://github.com/MagdyElsayyad/mg-server-manager/commit/561333e))
+
 ## 2026-12-28
 
 ### Added
