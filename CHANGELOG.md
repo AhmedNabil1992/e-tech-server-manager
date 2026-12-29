@@ -20,6 +20,7 @@ Generated from the git history; do not edit by hand.
 
 ### Changed
 
+- Memory page: suggestions, and actions on containers and PM2 apps (#19) ([eb62ef3](https://github.com/MagdyElsayyad/mg-server-manager/commit/eb62ef3))
 - Publish the docs from GitHub Actions instead of Vercel's GitHub connection (#24) ([34e32b8](https://github.com/MagdyElsayyad/mg-server-manager/commit/34e32b8))
 - Update the bundled nginx.conf together with the gate and agents (#23) ([3601c03](https://github.com/MagdyElsayyad/mg-server-manager/commit/3601c03))
 
