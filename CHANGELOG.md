@@ -6,6 +6,7 @@ Generated from the git history; do not edit by hand.
 
 ### Added
 
+- Add peak usage for each container, with a way to clear it (#16) ([521aeff](https://github.com/MagdyElsayyad/mg-server-manager/commit/521aeff))
 - Add an All domains page that lists and edits every server's domains (#17) ([374b12b](https://github.com/MagdyElsayyad/mg-server-manager/commit/374b12b))
 - Add an app option to deploy copies on the same server one by one ([561333e](https://github.com/MagdyElsayyad/mg-server-manager/commit/561333e))
 
