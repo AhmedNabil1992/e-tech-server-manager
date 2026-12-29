@@ -18,6 +18,7 @@ Generated from the git history; do not edit by hand.
 
 ### Changed
 
+- Publish the docs from GitHub Actions instead of Vercel's GitHub connection (#24) ([34e32b8](https://github.com/MagdyElsayyad/mg-server-manager/commit/34e32b8))
 - Update the bundled nginx.conf together with the gate and agents (#23) ([3601c03](https://github.com/MagdyElsayyad/mg-server-manager/commit/3601c03))
 
 ## 2026-12-28
