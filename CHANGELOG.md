@@ -2,6 +2,16 @@
 
 Generated from the git history; do not edit by hand.
 
+## 2026-12-31
+
+### Added
+
+- Add a skill and a sandboxed script to review pull requests ([5680a13](https://github.com/MagdyElsayyad/mg-server-manager/commit/5680a13))
+
+### Fixed
+
+- Fix a deploy test that failed at random ([fa22815](https://github.com/MagdyElsayyad/mg-server-manager/commit/fa22815))
+
 ## 2026-12-30
 
 ### Added
