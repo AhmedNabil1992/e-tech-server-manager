@@ -6,6 +6,7 @@ Generated from the git history; do not edit by hand.
 
 ### Added
 
+- Add a text filter to the log window (#30) ([e19b1fb](https://github.com/MagdyElsayyad/mg-server-manager/commit/e19b1fb))
 - Add Telegram and ntfy alerts (#31) ([c5edbff](https://github.com/MagdyElsayyad/mg-server-manager/commit/c5edbff))
 - Add a skill and a sandboxed script to review pull requests ([5680a13](https://github.com/MagdyElsayyad/mg-server-manager/commit/5680a13))
 
