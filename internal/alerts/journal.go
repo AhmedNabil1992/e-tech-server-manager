@@ -153,6 +153,8 @@ func (m *Manager) unknown(now time.Time, a store.AlertSettings) func(key string)
 			return a.DiskPct > 0 && m.col.Latest().DiskTotal == 0
 		case kind == "ctr":
 			return a.ContainerDown && m.listErr != nil
+		case kind == "native":
+			return key != "native.stale" && m.Native != nil && m.Native.UnknownFor(now, key)
 		case kind == "cert":
 			return false
 		}

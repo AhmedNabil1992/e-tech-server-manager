@@ -7,19 +7,23 @@ name: mg-server-gate-agent
 
 services:
   agent:
-    image: ${GATE_IMAGE:-ghcr.io/magdyelsayyad/mg-server-gate-agent:latest}
+    image: ${GATE_IMAGE:-e-tech-server-manager-agent:local}
+    pull_policy: never # explicitly build/load or pull a reviewed image before start
     container_name: mg-server-gate-agent
     restart: unless-stopped
     environment:
       GATE_AGENT_TOKEN: ${GATE_AGENT_TOKEN:?set GATE_AGENT_TOKEN in .env}
       GATE_AGENT_ALLOW: ${GATE_AGENT_ALLOW:?set GATE_AGENT_ALLOW in .env}
+      GATE_AGENT_BIND: ${GATE_AGENT_BIND:?set the agent VPN IP in .env}
+      GATE_MONITOR_ONLY: ${GATE_MONITOR_ONLY:-on}
       GATE_NGINX_CONTAINER: ${GATE_NGINX_CONTAINER:-mg-agent-nginx}
       GATE_NGINX_CERT_DIR: ${GATE_NGINX_CERT_DIR:-/etc/nginx/gate-certs}
       GATE_ACME_EMAIL: ${GATE_ACME_EMAIL:-}
       GATE_ACME_DIRECTORY: ${GATE_ACME_DIRECTORY:-https://acme-v02.api.letsencrypt.org/directory}
       GATE_SAMPLE_INTERVAL: ${GATE_SAMPLE_INTERVAL:-15s}
-      # Image app deploys run in (empty: ghcr.io/magdyelsayyad/mg-server-gate-runner:latest).
+      # Image app deploys run in (empty: e-tech-server-manager-runner:local).
       GATE_RUNNER_IMAGE: ${GATE_RUNNER_IMAGE:-}
+      GATE_PANEL_UPDATES: ${GATE_PANEL_UPDATES:-off}
     volumes:
       # Controls containers. Whoever holds the core is root on this host.
       - /var/run/docker.sock:/var/run/docker.sock
@@ -35,7 +39,7 @@ services:
       # not in GATE_AGENT_ALLOW are closed at once, and the rest must present the
       # core's certificate (mutual TLS). Also open it only to the core in your
       # cloud firewall. Port 7070 (health, Let's Encrypt) is never published.
-      - '${GATE_AGENT_BIND:-0.0.0.0}:${GATE_AGENT_PORT:-7443}:7443'
+      - '${GATE_AGENT_BIND:?set the agent VPN IP in .env}:${GATE_AGENT_PORT:-7443}:7443'
     networks:
       - agent
     read_only: true

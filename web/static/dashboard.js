@@ -2,6 +2,7 @@ import { h } from "./dom.js";
 import { createChart } from "./chart.js";
 import { api, bytes, rate, pct, ago, badge, empty, meter, poll } from "./lib.js";
 import { peaksCard } from "./peaks.js";
+import { serviceCount } from "./native.js";
 
 // ---- Dashboard: every server at once, with history charts that compare them ------
 
@@ -114,7 +115,7 @@ export function dashboard(root, app) {
     h("div", { class: "card" },
       h("div", { class: "card-head" }, h("h2", {}, "Right now"), h("span", { class: "sub small" }, "Select a column heading to sort")),
       h("div", { class: "table-wrap" }, h("table", { class: "compare" }, thead, tableBody))),
-    peaks.el,
+    app.native ? null : peaks.el,
     h("div", { class: "card-head", style: "margin: 8px 0 0" }, h("h2", {}, "Compare over time"), h("span", { class: "spacer" }), rangeSeg),
     h("div", { class: "row" }, picker, pickerNote),
     chartsEmpty, chartGrid));
@@ -131,7 +132,7 @@ export function dashboard(root, app) {
     renderPicker();
     if (chartKey !== selectionKey()) loadCharts();
     const pk = list.map(s => `${s.id}:${isOnline(s)}`).join(",");
-    if (pk !== peaksKey) { peaksKey = pk; peaks.refresh(); }
+    if (!app.native && pk !== peaksKey) { peaksKey = pk; peaks.refresh(); }
   }
   let peaksKey = null;
 
@@ -179,7 +180,8 @@ export function dashboard(root, app) {
       memU += x.memUsed || 0; memT += x.memTotal || 0;
       if (x.diskTotal) { diskU += x.diskUsed || 0; diskT += x.diskTotal; }
       rx += x.netRx || 0; tx += x.netTx || 0;
-      run += o.containers?.running || 0; tot += o.containers?.total || 0; unhealthy += o.containers?.unhealthy || 0;
+      if (app.native) { const c = serviceCount(o); run += c?.active || 0; tot += c?.total || 0; }
+      else { run += o.containers?.running || 0; tot += o.containers?.total || 0; unhealthy += o.containers?.unhealthy || 0; }
       alerts += o.alerts?.length || 0;
       if (!busiest || x.cpu > busiest.cpu) busiest = { name: s.name, cpu: x.cpu };
     }
@@ -193,7 +195,7 @@ export function dashboard(root, app) {
       tile("Memory, all servers", bytes(memU), `of ${bytes(memT)}`, memPct != null ? `${pct(memPct)} used` : null, memPct != null ? meter(memPct) : null),
       tile("Disk, all servers", diskT ? bytes(diskU) : "–", diskT ? `of ${bytes(diskT)}` : null, diskPct != null ? `${pct(diskPct)} used` : "No disk data", diskPct != null ? meter(diskPct, 75, 85) : null),
       tile("Network, all servers", rate(rx), "in", `${rate(tx)} out`),
-      tile("Containers", String(run), `of ${tot} running`, unhealthy ? `${unhealthy} unhealthy` : `${tot - run} stopped`),
+      tile(app.native ? "Required services" : "Containers", String(run), `of ${tot} active`, unhealthy ? `${unhealthy} unhealthy` : `${tot - run} not active`),
       tile("Alerts", String(alerts), null, alerts ? "See the list above" : "Nothing needs attention"),
     );
   }
@@ -207,7 +209,7 @@ export function dashboard(root, app) {
     { key: "mem", label: "Memory", val: (s, o) => o?.host.memPct },
     { key: "disk", label: "Disk", val: (s, o) => o?.host.diskTotal ? o.host.diskPct : null },
     { key: "net", label: "Network", num: true, val: (s, o) => o ? (o.host.netRx || 0) + (o.host.netTx || 0) : null },
-    { key: "ctr", label: "Containers", num: true, val: (s, o) => o?.containers?.running },
+    { key: "ctr", label: app.native ? "Services" : "Containers", num: true, val: (s, o) => app.native ? serviceCount(o)?.active : o?.containers?.running },
   ];
 
   function renderHead() {
@@ -249,7 +251,7 @@ export function dashboard(root, app) {
         bar(x?.memPct, x ? `${bytes(x.memUsed, true)} / ${bytes(x.memTotal, true)}` : null),
         x?.diskTotal ? bar(x.diskPct, `${bytes(x.diskUsed, true)} / ${bytes(x.diskTotal, true)}`, 75, 85) : bar(null),
         h("td", { class: "num" }, x ? h("div", { class: "stack" }, `↓ ${rate(x.netRx)}`, h("span", { class: "cell-sub" }, `↑ ${rate(x.netTx)}`)) : "–"),
-        h("td", { class: "num" }, o ? `${o.containers.running}/${o.containers.total}` : "–",
+        h("td", { class: "num" }, o ? app.native ? (serviceCount(o) ? `${serviceCount(o).active}/${serviceCount(o).total}` : "–") : `${o.containers.running}/${o.containers.total}` : "–",
           o?.alerts?.length ? h("div", {}, badge("critical", `${o.alerts.length} alert${o.alerts.length > 1 ? "s" : ""}`)) : null));
     }));
   }

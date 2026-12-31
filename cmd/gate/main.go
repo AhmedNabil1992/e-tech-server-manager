@@ -24,6 +24,7 @@ import (
 	"servergate/internal/docker"
 	"servergate/internal/fleet"
 	"servergate/internal/metrics"
+	"servergate/internal/native"
 	"servergate/internal/nginx"
 	"servergate/internal/node"
 	"servergate/internal/pm2"
@@ -54,6 +55,13 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	if cfg.FleetVPNIP.IsValid() {
+		for _, a := range st.Snapshot().Servers {
+			if _, err := config.PrivateVPNIP(a.Address); err != nil {
+				return fmt.Errorf("VPN fleet: saved server %q must have a private IPv4 address before starting: %w", a.Name, err)
+			}
+		}
+	}
 	if err := syncAdmin(st, cfg.AdminUser, cfg.AdminPassword); err != nil {
 		return err
 	}
@@ -62,7 +70,15 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	dc := docker.New(cfg.DockerSocket)
+	var dc *docker.Client
+	var checks *native.Monitor
+	if cfg.Native {
+		checks = native.New(cfg.NativeChecks)
+		go checks.Run(ctx)
+		log.Print("native monitoring: no Docker access or service mutations")
+	} else {
+		dc = docker.New(cfg.DockerSocket)
+	}
 	ng := nginx.New(cfg, dc)
 	col := metrics.NewCollector(metrics.NewHostReader(cfg.HostProc, cfg.HostRoot), dc, cfg.SampleInterval,
 		filepath.Join(cfg.DataDir, "metrics.json.gz"))
@@ -70,32 +86,42 @@ func run() error {
 	al.Start(ctx, filepath.Join(cfg.DataDir, "alerts.json"))
 	alerts.SetHostname(func() string { return col.Latest().Hostname })
 	col.OnSample = al.Evaluate
-	al.WatchCrashes(dc)
+	al.Native = checks
+	if !cfg.Native {
+		al.WatchCrashes(dc)
+	}
 	apply := func(ctx context.Context) error { return ng.Apply(ctx, st.Snapshot().Domains) }
 	cm := certs.New(cfg, st, apply, ng.CertPaths)
 
 	nd := node.New(ctx, node.Deps{Config: cfg, Store: st, Docker: dc, Nginx: ng, Metrics: col, Certs: cm,
-		Alerts: al, Version: version})
+		Alerts: al, Version: version, Native: checks})
 	fl, err := fleet.New(st, version)
 	if err != nil {
 		return err
+	}
+	if cfg.Native {
+		fl.BindVPNSource(cfg.FleetVPNIP)
 	}
 	server.AgentImage = agentImage
 	srv := server.New(ctx, server.Deps{Config: cfg, Store: st, Node: nd.Handler(), Fleet: fl,
 		ACME: cm.HandleChallenge, Static: web.FS(), Version: version})
 
-	if v, err := dc.Version(ctx); err != nil {
-		log.Printf("docker: cannot reach %s: %v", cfg.DockerSocket, err)
-	} else {
-		log.Printf("docker: engine %s (API %s)", v.Version, v.APIVersion)
+	if dc != nil {
+		if v, err := dc.Version(ctx); err != nil {
+			log.Printf("docker: cannot reach %s: %v", cfg.DockerSocket, err)
+		} else {
+			log.Printf("docker: engine %s (API %s)", v.Version, v.APIVersion)
+		}
 	}
 
 	go col.Run(ctx)
-	go cm.RenewLoop(ctx)
-	go node.InitNginx(ctx, ng, apply)
-	go trackProxies(ctx, ng, srv)
-	srv.SetCloudflare(cloudflare.Builtin())
-	go trackCloudflare(ctx, srv)
+	if !cfg.Native {
+		go cm.RenewLoop(ctx)
+		go node.InitNginx(ctx, ng, apply)
+		go trackProxies(ctx, ng, srv)
+		srv.SetCloudflare(cloudflare.Builtin())
+		go trackCloudflare(ctx, srv)
+	}
 	go fl.Run(ctx, 15*time.Second)
 	srv.StartUptime(ctx)
 

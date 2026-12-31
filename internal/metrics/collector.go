@@ -184,6 +184,14 @@ func NewCollector(h *HostReader, dc *docker.Client, interval time.Duration, path
 
 func (c *Collector) Run(ctx context.Context) {
 	c.load()
+	if c.dc == nil {
+		c.mu.Lock()
+		// Drop legacy Docker/process details when a data directory is reused.
+		c.peaks = newPeaks()
+		c.ctrs = map[string]*ctrHist{}
+		c.ctrPeaks = map[string]*ctrPeaks{}
+		c.mu.Unlock()
+	}
 	defer c.save()
 	t := time.NewTicker(c.interval)
 	defer t.Stop()
@@ -214,7 +222,10 @@ func (c *Collector) Run(ctx context.Context) {
 
 func (c *Collector) sampleHost(ctx context.Context, now time.Time) {
 	s := c.host.Sample(now)
-	procs := c.procs.Sample()
+	var procs []ProcUse
+	if c.dc != nil {
+		procs = c.procs.Sample()
+	}
 	p := Point{T: s.T, V: []float64{s.CPU, s.MemPct, float64(s.MemUsed), float64(s.SwapUsed), s.Load1,
 		s.NetRx, s.NetTx, s.DiskRead, s.DiskWrite, s.DiskPct}}
 	c.mu.Lock()
@@ -280,6 +291,9 @@ func topCtrs(all []CtrUse, key func(CtrUse) float64) []CtrUse {
 }
 
 func (c *Collector) refreshList(ctx context.Context) []docker.Container {
+	if c.dc == nil {
+		return nil
+	}
 	cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	list, err := c.dc.Containers(cctx, true)

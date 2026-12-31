@@ -1,4 +1,5 @@
 import { h, icon } from "./dom.js";
+import { serviceCount } from "./native.js";
 import { api, bytes, pct, ago, toast, fail, busy, confirmDialog, drawer, badge, empty, field, meter, poll, setAuthLost } from "./lib.js";
 
 // ---- Servers: the core's own server and every agent it controls ----------------
@@ -17,7 +18,7 @@ export function servers(root, app) {
   const allBtn = h("button", { type: "button", hidden: true, onclick: e => busy(e.currentTarget, updateAll) });
   root.append(h("div", { class: "page" },
     h("div", { class: "page-head" }, h("h1", {}, "Servers"), h("span", { class: "sub" }, "This core and every server it controls"), h("span", { class: "spacer" }),
-      checkBtn, allBtn, add),
+      app.native ? null : checkBtn, allBtn, add),
     body));
 
   let list = [], coreVersion = "", alive = true, firstLoad = true;
@@ -29,7 +30,7 @@ export function servers(root, app) {
     list = r.servers; coreVersion = r.version;
     render();
     app.refreshServers();
-    if (firstLoad) { firstLoad = false; await Promise.all(list.filter(online).map(fetchUpdate)); render(); }
+    if (firstLoad && !app.native) { firstLoad = false; await Promise.all(list.filter(online).map(fetchUpdate)); render(); }
   }
 
   const online = s => s.local || s.status.online;
@@ -42,7 +43,8 @@ export function servers(root, app) {
   // ---- updates --------------------------------------------------------------------
 
   async function checkAll() {
-    const targets = list.filter(online);
+    const targets = list.filter(s => online(s) && upd[s.id]?.manualOnly === false);
+    if (!targets.length) { toast("Panel updates are disabled; use a verified image on each server."); return; }
     await Promise.all(targets.map(async s => {
       try { upd[s.id] = await api.post(updPath(s), { action: "check" }); }
       catch (e) { if (e.status !== 409) { upd[s.id] = { state: "failed", message: e.message }; } }
@@ -151,6 +153,7 @@ export function servers(root, app) {
     if (tracking[s.id]) return h("div", { class: "cell-sub" }, tracking[s.id]);
     const u = upd[s.id];
     if (!u) return null;
+    if (u.manualOnly) return h("div", { class: "cell-sub" }, "Manual updates only");
     const recent = (t, hours) => t && Date.now() - Date.parse(t) < hours * 3600000;
     switch (u.state) {
       case "checking": return h("div", { class: "cell-sub" }, "Checking…");
@@ -179,17 +182,18 @@ export function servers(root, app) {
           s.local ? "where this panel runs" : `${s.address}:${s.port}`,
           s.status.hostname && s.status.hostname !== s.name ? ` · ${s.status.hostname}` : "")),
         h("td", {}, stateBadge(s),
+          o?.gate?.monitorOnly ? h("div", {}, badge("warning", "Monitor only")) : null,
           !s.local && !s.status.online && s.status.error ? h("div", { class: "error-text" }, s.status.error) : null,
           !s.local && s.status.lastSeen && !s.status.online ? h("div", { class: "cell-sub" }, `last seen ${ago(s.status.lastSeen)}`) : null),
         h("td", { class: "num" }, x ? meterCell(x.cpu, pct(x.cpu)) : "–"),
         h("td", { class: "num" }, x ? meterCell(x.memPct, `${bytes(x.memUsed, true)} / ${bytes(x.memTotal, true)}`) : "–"),
         h("td", { class: "num" }, x && x.diskTotal ? meterCell(x.diskPct, pct(x.diskPct), 75, 85) : "–"),
-        h("td", {}, o ? `${o.containers.running}/${o.containers.total}` : "–",
+        h("td", {}, o ? app.native ? (serviceCount(o) ? `${serviceCount(o).active}/${serviceCount(o).total}` : "–") : `${o.containers.running}/${o.containers.total}` : "–",
           o?.alerts?.length ? h("div", {}, badge("critical", `${o.alerts.length} alert${o.alerts.length > 1 ? "s" : ""}`)) : null),
         h("td", {}, s.status.version || "–", versionWarn ? h("div", { class: "cell-sub" }, `core is ${coreVersion}`) : null, updateCell(s)),
         h("td", {}, h("div", { class: "actions" },
           h("button", { class: "ghost sm", type: "button", onclick: () => { location.hash = `#/${encodeURIComponent(s.id)}/overview`; } }, "Open"),
-          online(s) ? h("button", { class: "ghost sm", type: "button", "aria-label": `Update ${s.name}`, disabled: tracking[s.id] ? true : null,
+          online(s) && upd[s.id]?.manualOnly === false ? h("button", { class: "ghost sm", type: "button", "aria-label": `Update ${s.name}`, disabled: tracking[s.id] ? true : null,
             onclick: e => busy(e.currentTarget, () => updateOne(s)) }, "Update") : null,
           s.local ? null : act("Install command", () => showToken(s, "get")),
           s.local ? null : act("Edit", () => editServer(s, load)),
@@ -198,26 +202,26 @@ export function servers(root, app) {
     });
     const table = h("div", { class: "card table-wrap" }, h("table", {},
       h("thead", {}, h("tr", {}, h("th", {}, "Server"), h("th", {}, "State"), h("th", { class: "num" }, "CPU"), h("th", { class: "num" }, "Memory"),
-        h("th", { class: "num" }, "Disk"), h("th", {}, "Containers"), h("th", {}, "Version"), h("th", {}, h("span", { hidden: true }, "Actions")))),
+        h("th", { class: "num" }, "Disk"), h("th", {}, app.native ? "Services" : "Containers"), h("th", {}, "Version"), h("th", {}, h("span", { hidden: true }, "Actions")))),
       h("tbody", {}, rows)));
     body.replaceChildren(table, list.length === 1 ? h("div", { class: "card" }, empty("No other servers yet",
-      "Add a server here to get its token and install command. Run that command on the server: it installs mg-server-gate-agent, which only lets this core in.", add.cloneNode(true))) : "");
+      "Add a server here to get its token and install command. Run that command on the server: it installs the agent, which only lets this core in.", add.cloneNode(true))) : "");
     body.querySelector(".empty button")?.addEventListener("click", () => editServer(null, load));
     const ready = list.filter(s => online(s) && upd[s.id]?.state === "available").length;
     allBtn.hidden = ready < 1;
     allBtn.textContent = `Update all (${ready})`;
     allBtn.disabled = Object.keys(tracking).length > 0;
-    checkBtn.disabled = Object.keys(tracking).length > 0;
+    checkBtn.disabled = Object.keys(tracking).length > 0 || !list.some(s => online(s) && upd[s.id]?.manualOnly === false);
   }
 
   async function newToken(s) {
-    if (!await confirmDialog({ title: `New token for ${s.name}?`, body: "The current token stops working at once, and the agent goes offline until you set it up again with the new token (or paste the new token into GATE_AGENT_TOKEN in its .env and run docker compose up -d).", confirm: "Make a new token", danger: true })) return;
+    if (!await confirmDialog({ title: `New token for ${s.name}?`, body: "The current token stops working at once, and the agent goes offline until you set it up again with the new token in its local configuration and restart it.", confirm: "Make a new token", danger: true })) return;
     await showToken(s, "new");
     load();
   }
 
   async function remove(s) {
-    if (!await confirmDialog({ title: `Remove ${s.name}?`, body: "This core stops controlling it. The agent keeps running on that server but nothing can use it: stop it there with docker compose down.", confirm: "Remove server", danger: true })) return;
+    if (!await confirmDialog({ title: `Remove ${s.name}?`, body: "This core stops controlling it. The agent keeps running on that server but nothing can use it: stop it there using the local service manager.", confirm: "Remove server", danger: true })) return;
     try { await api.del(`/api/servers/${encodeURIComponent(s.id)}`); toast(`${s.name} removed`); } catch (e) { fail(e); }
     load();
   }
@@ -268,23 +272,30 @@ async function showToken(s, mode) {
 
 function installDrawer(t, title) {
   const allowIn = h("input", { type: "text", value: t.allow, spellcheck: "false" });
+  const bindIn = h("input", { type: "text", value: t.bind || "<agent-vpn-ip>", spellcheck: "false" });
   const cmd = h("pre", { class: "out cmd", tabindex: "0", "aria-label": "Install command" });
   const tok = h("pre", { class: "out cmd", tabindex: "0", "aria-label": "Token" }, t.token);
-  const build = () => t.command.replace(`-allow '${t.allow}'`, `-allow '${allowIn.value.trim().replace(/'/g, "")}'`);
+  const clean = val => val.trim().replace(/[^0-9a-fA-F:., ]/g, "");
+  const build = () => t.command
+    .replace(`-allow '${t.allow}'`, `-allow '${clean(allowIn.value)}'`)
+    .replace(`-bind '${t.bind}'`, `-bind '${clean(bindIn.value)}'`);
   const sync = () => { cmd.textContent = build(); };
   allowIn.addEventListener("input", sync);
+  bindIn.addEventListener("input", sync);
   sync();
   drawer(title,
     h("ol", { class: "stack steps" },
       h("li", {}, h("strong", {}, "Allow only this core. "),
-        "The agent drops every connection that does not come from these addresses. This is filled in with this core's public IP, the address it connects from. Several are comma separated. Avoid a domain: one behind a proxy such as Cloudflare resolves to the proxy's addresses, and the agent then refuses the core."),
-      field("This core's public IP", allowIn),
-      h("li", {}, h("strong", {}, "On the new server, "), `with Docker installed, run:`),
+        "Use the private SoftEther IP the core connects from, not its public IP. The agent starts in monitor-only mode and does not install or change nginx."),
+      field("Core VPN IP", allowIn),
+      field("Agent VPN IP (local bind)", bindIn),
+      h("li", {}, h("strong", {}, "On the new server, "), t.native ? "transfer the reviewed native build and repository scripts, then run the command from the checkout. Paste the token below when prompted." : "with Docker installed, run:"),
       cmd, h("div", { class: "row" }, copyButton(build, "Copy command")),
-      h("li", {}, h("strong", {}, `Open port ${t.port} `), "in that server's cloud firewall or security group, for this core's IP only. Ports 80 and 443 too if it will serve websites."),
+      h("li", {}, h("strong", {}, `Open port ${t.port} `), "only on the VPN interface and only from the core's VPN IP. Keep it closed on public interfaces; leave existing website ports unchanged."),
+      t.native ? h("li", {}, "Edit /etc/etech-agent/config.env to select services; then run sudo systemctl enable --now etech-agent.") : null,
       h("li", {}, "Within about 15 seconds the server shows as ", h("strong", {}, "Online"), " here.")),
     h("details", {}, h("summary", {}, "Only the token"),
-      h("div", { class: "stack" }, h("p", { class: "muted small" }, "For an agent that is already installed: put it in GATE_AGENT_TOKEN in its .env, then run docker compose up -d."), tok,
+      h("div", { class: "stack" }, h("p", { class: "muted small" }, t.native ? "Paste the token at the installer prompt. To rotate it, update GATE_AGENT_TOKEN in /etc/etech-agent/config.env and restart etech-agent." : "For an installed agent, update GATE_AGENT_TOKEN in its .env and restart it."), tok,
         h("div", { class: "row" }, copyButton(() => t.token, "Copy token")))),
     h("div", { class: "callout warning" }, h("p", {}, "The token lets a server join as this server. Treat it like a password: anyone who has it and can answer on the address above could pretend to be it.")));
 }
@@ -292,7 +303,7 @@ function installDrawer(t, title) {
 function editServer(s, done) {
   const isNew = !s;
   const name = h("input", { type: "text", required: true, maxlength: "64", value: s?.name || "", placeholder: "web-2" });
-  const addr = h("input", { type: "text", required: true, value: s?.address || "", placeholder: "203.0.113.20 or web-2.example.com", spellcheck: "false" });
+  const addr = h("input", { type: "text", required: true, value: s?.address || "", placeholder: "192.168.30.20 (agent VPN IP)", spellcheck: "false" });
   const port = h("input", { type: "number", min: "1", max: "65535", required: true, value: String(s?.port || 7443) });
   const err = h("div", { class: "error-text", role: "alert" });
   const save = h("button", { class: "primary", type: "submit" }, isNew ? "Create token" : "Save changes");

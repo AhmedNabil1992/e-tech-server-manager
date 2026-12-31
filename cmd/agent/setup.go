@@ -22,7 +22,7 @@ import (
 )
 
 // image is the image setup writes into .env. The Dockerfile sets it at build time.
-var image = "ghcr.io/magdyelsayyad/mg-server-gate-agent:latest"
+var image = "e-tech-server-manager-agent:local"
 
 const setupUsage = `Writes docker-compose.yml, nginx.conf and .env for the MG Server Gate agent.
 Get the token in the core: Servers -> Add server.
@@ -30,8 +30,8 @@ Get the token in the core: Servers -> Add server.
   docker run --rm -it \
     -v /var/run/docker.sock:/var/run/docker.sock \
     -v /opt/mg-server-gate-agent:/out \
-    ghcr.io/magdyelsayyad/mg-server-gate-agent setup \
-    -token '<token from the core>' -port 7443 -allow '<core public IP>'
+    e-tech-server-manager-agent:local setup \
+    -token '<token from the core>' -port 7443 -allow '<core VPN IP>' -bind '<agent VPN IP>'
 
   cd /opt/mg-server-gate-agent && docker compose up -d
 
@@ -47,7 +47,8 @@ func setup(args []string) int {
 	token := fl.String("token", "", "the link token generated in the core (required)")
 	port := fl.Int("port", 0, "control port the core connects to on this host (required, not 80 or 443)")
 	allow := fl.String("allow", "", "the core's IP or domain, comma separated: the only addresses allowed to connect (required)")
-	bind := fl.String("bind", "0.0.0.0", "host address to publish the control port on (a private IP keeps it off the public interface)")
+	bind := fl.String("bind", "", "host address to publish the control port on (required: private VPN IP in monitoring mode)")
+	monitor := fl.Bool("monitor-only", true, "monitor without controlling Docker or nginx; no bundled nginx")
 	nginxName := fl.String("nginx", "", "drive this nginx container you already run, instead of the bundled one")
 	bundled := fl.Bool("bundled", false, "start the agent's own nginx on ports 80/443, even if another container uses port 80")
 	img := fl.String("image", image, "image to run")
@@ -81,10 +82,26 @@ func setup(args []string) int {
 			fmt.Fprintln(os.Stderr, "-allow:", err)
 			return 2
 		}
-		if a, err := netip.ParseAddr(*bind); err != nil || (!a.Is4() && !a.Is6()) {
+		if *monitor {
+			if _, err := config.PrivateVPNIP(*bind); err != nil {
+				fmt.Fprintln(os.Stderr, "-bind:", err)
+				return 2
+			}
+			for _, raw := range config.SplitList(*allow) {
+				if _, err := config.PrivateVPNIP(raw); err != nil {
+					fmt.Fprintln(os.Stderr, "-allow:", err)
+					return 2
+				}
+			}
+		}
+		if a, err := netip.ParseAddr(*bind); err != nil || a.Zone() != "" || (!a.Is4() && !a.Is6()) {
 			fmt.Fprintln(os.Stderr, "-bind must be an IP address, for example 0.0.0.0 or a private IP of this server.")
 			return 2
 		}
+	}
+	if *monitor && (*bundled || *nginxName != "") {
+		fmt.Fprintln(os.Stderr, "monitor-only mode does not manage nginx; do not use -bundled or -nginx")
+		return 2
 	}
 	if *bundled && *nginxName != "" {
 		fmt.Fprintln(os.Stderr, "Use either -bundled or -nginx, not both.")
@@ -125,7 +142,7 @@ func setup(args []string) int {
 	}
 
 	existing := *nginxName
-	if !*bundled && existing == "" {
+	if !*monitor && !*bundled && existing == "" {
 		if dockerErr != nil {
 			fmt.Println("Docker socket not mounted, so I can't look for a running nginx: using the bundled one.")
 		} else if name := setuputil.Port80Container(ctx, dc); name != "" && name != "mg-agent-nginx" {
@@ -139,9 +156,9 @@ func setup(args []string) int {
 	v := struct {
 		Image, Token, Allow, Bind, Nginx string
 		Port                             int
-		Bundled                          bool
+		Bundled, MonitorOnly             bool
 	}{Image: *img, Token: strings.TrimSpace(*token), Allow: strings.Join(config.SplitList(*allow), ","),
-		Bind: *bind, Port: *port, Nginx: "mg-agent-nginx", Bundled: existing == ""}
+		Bind: *bind, Port: *port, Nginx: "mg-agent-nginx", Bundled: !*monitor && existing == "", MonitorOnly: *monitor}
 	if existing != "" {
 		v.Nginx = existing
 	}
@@ -155,6 +172,9 @@ func setup(args []string) int {
 		return 1
 	}
 	fmt.Println("Wrote .env")
+	if *monitor {
+		fmt.Println("Monitor-only: no bundled nginx, no Docker changes. Agent uses the VPN IP only.")
+	}
 
 	fmt.Printf("\nDone. Start the agent:\n\n    cd %s && docker compose up -d\n\n", hostDir)
 	fmt.Printf("The core connects to port %d on this server. Only %s may connect;\n", v.Port, v.Allow)

@@ -1,0 +1,37 @@
+[Unit]
+Description=E-Tech Server Manager (etech-gate, native monitoring)
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=etech-gate
+Group=etech-gate
+EnvironmentFile=/etc/etech-gate/config.env
+StateDirectory=etech-gate
+StateDirectoryMode=0700
+ExecStart=/usr/local/lib/etech-server-manager/etech-gate
+Restart=on-failure
+RestartSec=10s
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+ProtectProc=invisible
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

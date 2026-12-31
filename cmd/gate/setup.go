@@ -22,17 +22,17 @@ import (
 )
 
 // image is the image setup writes into .env. The Dockerfile sets it at build time.
-var image = "ghcr.io/magdyelsayyad/mg-server-gate:latest"
+var image = "e-tech-server-manager:local"
 
 // agentImage is the agent image named in the install commands the core shows.
-var agentImage = "ghcr.io/magdyelsayyad/mg-server-gate-agent:latest"
+var agentImage = "e-tech-server-manager-agent:local"
 
 const setupUsage = `Writes docker-compose.yml, nginx.conf and .env for MG Server Gate into a folder.
 
   docker run --rm -it \
     -v /var/run/docker.sock:/var/run/docker.sock \
     -v /opt/mg-server-gate:/out \
-    ghcr.io/magdyelsayyad/mg-server-gate setup
+    e-tech-server-manager:local setup
 
   cd /opt/mg-server-gate && docker compose up -d
 

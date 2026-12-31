@@ -23,14 +23,32 @@ type Client struct {
 
 const base = "http://docker"
 
-func New(socket string) *Client {
-	tr := &http.Transport{
+func New(socket string) *Client { return newClient(socket, false) }
+
+// NewReadOnly prevents the application from making mutating Engine API calls.
+// It is not a sandbox: mounting a Docker socket still grants host-equivalent access.
+func NewReadOnly(socket string) *Client { return newClient(socket, true) }
+
+type readOnlyTransport struct{ next http.RoundTripper }
+
+func (t readOnlyTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		return nil, fmt.Errorf("monitor-only: Docker %s is disabled", r.Method)
+	}
+	return t.next.RoundTrip(r)
+}
+
+func newClient(socket string, readOnly bool) *Client {
+	var tr http.RoundTripper = &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			var d net.Dialer
 			return d.DialContext(ctx, "unix", socket)
 		},
 		MaxIdleConns:    8,
 		IdleConnTimeout: 30 * time.Second,
+	}
+	if readOnly {
+		tr = readOnlyTransport{next: tr}
 	}
 	return &Client{
 		hc:     &http.Client{Transport: tr, Timeout: 60 * time.Second},

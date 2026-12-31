@@ -179,6 +179,16 @@ func (s *Server) checkBackup(in *backupFile, client netip.Addr) error {
 		return fmt.Errorf("this backup has format %d; this gate reads format %d or older: update the gate first", in.Format, backupFormat)
 	}
 	c := &in.Core
+	if s.cfg.Native {
+		if len(c.Apps) != 0 {
+			return errors.New("native panel does not restore deploy apps")
+		}
+		for _, n := range in.Servers {
+			if len(n.Domains) != 0 {
+				return errors.New("native panel does not restore managed domains")
+			}
+		}
+	}
 	// The same rules as in the Alerts form, which a file did not go through.
 	if err := alerts.CheckChannels(c.Alerts); err != nil {
 		return fmt.Errorf("the alert settings in the backup: %w", err)
@@ -214,7 +224,7 @@ func (s *Server) checkBackup(in *backupFile, client netip.Addr) error {
 		}
 		seen[a.ID] = true
 		in := serverInput{Name: a.Name, Address: a.Address, Port: a.Port}
-		name, addr, err := in.check()
+		name, addr, err := s.checkServerInput(in)
 		if err != nil {
 			return fmt.Errorf("server %s: %w", a.Name, err)
 		}

@@ -56,10 +56,11 @@ func (s *Node) getOverview(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{
 		"host": s.col.Latest(),
 		"gate": map[string]any{"version": s.version, "rss": metrics.SelfRSS(), "uptime": time.Since(s.started).Seconds(),
-			"goroutines": runtime.NumGoroutine(), "nginx": s.cfg.NginxContainer},
+			"goroutines": runtime.NumGoroutine(), "nginx": s.cfg.NginxContainer, "monitorOnly": s.cfg.MonitorOnly, "native": s.cfg.Native},
 		"containers": map[string]any{"total": total, "running": running, "stopped": stopped, "unhealthy": unhealthy, "error": ctrErr},
 		"domains":    map[string]any{"total": len(snap.Domains), "enabled": enabled, "https": https, "certIssues": certIssues},
 		"alerts":     s.al.Firing(),
+		"native":     s.nativeSnapshot(),
 	})
 }
 
@@ -182,6 +183,9 @@ func (s *Node) putAlertSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if s.cfg.NativeAgent {
+		in.AlertSettings = alerts.Thresholds(in.AlertSettings)
+	}
 	in.ForMinutes = clamp(in.ForMinutes, 1, 60)
 	in.CooldownMin = clamp(in.CooldownMin, 0, 24*60)
 	in.CertDays = clamp(in.CertDays, 0, 60)
@@ -190,6 +194,10 @@ func (s *Node) putAlertSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	err := s.st.Update(func(st *store.State) error {
+		if s.cfg.NativeAgent {
+			st.Alerts = alerts.Thresholds(in.AlertSettings)
+			return nil
+		}
 		if in.SMTPPass == "" { // empty means keep the stored password
 			// but only for the server it was entered for
 			switch {
@@ -242,4 +250,15 @@ func (s *Node) postAlertTest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "channels": channels})
+}
+
+func (s *Node) nativeSnapshot() any {
+	if s.native == nil {
+		return nil
+	}
+	return s.native.Latest()
+}
+
+func (s *Node) getNative(w http.ResponseWriter, r *http.Request) {
+	httpx.WriteJSON(w, http.StatusOK, s.nativeSnapshot())
 }

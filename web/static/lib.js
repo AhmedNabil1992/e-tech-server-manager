@@ -106,7 +106,7 @@ export const stripAnsi = s => s.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "");
 
 // ---- feedback ------------------------------------------------------------------
 
-export const DOCS_URL = "https://mg-sm-docs.vercel.app/";
+export const DOCS_URL = "https://github.com/AhmedNabil1992/e-tech-server-manager/blob/master/PRODUCTION.md";
 export const REPO_URL = "https://github.com/MagdyElsayyad/mg-server-manager";
 export const AUTHOR_URL = "https://www.linkedin.com/in/magdy-elsayyad-14a086193/";
 

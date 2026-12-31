@@ -7,7 +7,8 @@ name: mg-server-gate
 
 services:
   gate:
-    image: ${GATE_IMAGE:-ghcr.io/magdyelsayyad/mg-server-gate:latest}
+    image: ${GATE_IMAGE:-e-tech-server-manager:local}
+    pull_policy: never # explicitly build/load or pull a reviewed image before start
     container_name: mg-server-gate
     restart: unless-stopped
     environment:
@@ -16,6 +17,7 @@ services:
       GATE_ADMIN_USER: ${GATE_ADMIN_USER:-admin}
       GATE_ADMIN_PASSWORD: ${GATE_ADMIN_PASSWORD:?set GATE_ADMIN_PASSWORD in .env}
       GATE_ALLOWED_IPS: ${GATE_ALLOWED_IPS:-}
+      GATE_FLEET_VPN_IP: ${GATE_FLEET_VPN_IP:-}
       # "on" when the gate's domain is proxied through Cloudflare.
       GATE_CLOUDFLARE: ${GATE_CLOUDFLARE:-}
       # Extra proxies in front of nginx, such as a load balancer.
@@ -23,8 +25,9 @@ services:
       GATE_ACME_EMAIL: ${GATE_ACME_EMAIL:-}
       GATE_ACME_DIRECTORY: ${GATE_ACME_DIRECTORY:-https://acme-v02.api.letsencrypt.org/directory}
       GATE_SAMPLE_INTERVAL: ${GATE_SAMPLE_INTERVAL:-15s}
-      # Image app deploys run in (empty: ghcr.io/magdyelsayyad/mg-server-gate-runner:latest).
+      # Image app deploys run in (empty: e-tech-server-manager-runner:local).
       GATE_RUNNER_IMAGE: ${GATE_RUNNER_IMAGE:-}
+      GATE_PANEL_UPDATES: ${GATE_PANEL_UPDATES:-off}
     volumes:
       # Controls containers. Anyone who can sign in to the gate is root on this host.
       - /var/run/docker.sock:/var/run/docker.sock

@@ -41,6 +41,8 @@ env:
 
 jobs:
   image:
+    # Upstream publishing is not permitted in the private E-Tech fork.
+    if: github.repository == 'MagdyElsayyad/mg-server-manager'
     runs-on: ubuntu-latest
     strategy:
       matrix:

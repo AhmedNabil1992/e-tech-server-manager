@@ -48,6 +48,8 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+# E-Tech private fork uses scripts/build-etech.sh until a private release pipeline is approved.
+throw 'Upstream publisher disabled in this fork. Use scripts/build-etech.sh to create local images.'
 Set-StrictMode -Version Latest
 
 $repo = Split-Path -Parent $PSScriptRoot

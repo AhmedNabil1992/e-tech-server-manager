@@ -43,6 +43,9 @@ func (u uptimeSource) call(ctx context.Context, server, path string, out any) er
 }
 
 func (u uptimeSource) Domains(ctx context.Context, server string) ([]uptime.Name, error) {
+	if u.s.cfg.Native {
+		return []uptime.Name{}, nil
+	}
 	var in struct {
 		Domains []store.Domain `json:"domains"`
 	}
@@ -61,6 +64,9 @@ func (u uptimeSource) Domains(ctx context.Context, server string) ([]uptime.Name
 }
 
 func (u uptimeSource) Sites(ctx context.Context, server string) ([]uptime.Name, error) {
+	if u.s.cfg.Native {
+		return []uptime.Name{}, nil
+	}
 	var in struct {
 		Sites []nginx.Site `json:"sites"`
 	}

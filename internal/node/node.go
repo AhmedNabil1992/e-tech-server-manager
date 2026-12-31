@@ -15,6 +15,7 @@ import (
 	"servergate/internal/deploy"
 	"servergate/internal/docker"
 	"servergate/internal/metrics"
+	"servergate/internal/native"
 	"servergate/internal/nginx"
 	"servergate/internal/store"
 )
@@ -24,6 +25,7 @@ const UserHeader = "X-Gate-User"
 
 type Node struct {
 	cfg     *config.Config
+	native  *native.Monitor
 	st      *store.Store
 	dc      *docker.Client
 	imgs    imgCheck
@@ -50,19 +52,27 @@ type Deps struct {
 	Certs   *certs.Manager
 	Alerts  *alerts.Manager
 	Version string
+	Native  *native.Monitor
 }
 
 func New(ctx context.Context, d Deps) *Node {
 	n := &Node{cfg: d.Config, st: d.Store, dc: d.Docker, ng: d.Nginx, col: d.Metrics, certs: d.Certs,
-		al: d.Alerts, bg: ctx, started: time.Now(), version: d.Version}
+		al: d.Alerts, native: d.Native, bg: ctx, started: time.Now(), version: d.Version}
 	n.selfID, _ = os.Hostname()
+	if d.Config.Native {
+		return n
+	}
 	n.runs = deploy.NewRunner(d.Docker, d.Config.RunnerImage, n.hostSocket)
 	if n.col != nil {
 		// Before the caller starts the collector, so it is never read while being set.
 		n.col.PeaksPaused = n.runs.PeaksPaused
 	}
-	go n.collectUpdate()
-	go n.runs.Run(ctx)
+	if !d.Config.MonitorOnly {
+		if d.Config.PanelUpdates {
+			go n.collectUpdate()
+		}
+		go n.runs.Run(ctx)
+	}
 	return n
 }
 
@@ -70,6 +80,22 @@ func New(ctx context.Context, d Deps) *Node {
 // Callers authenticate the request before it gets here.
 func (s *Node) Handler() http.Handler {
 	m := http.NewServeMux()
+	if s.cfg.Native {
+		// Positive allowlist: no Docker, nginx configuration, deploys, commands or host-file API.
+		m.HandleFunc("GET /overview", s.getOverview)
+		m.HandleFunc("GET /metrics/host", s.getHostMetrics)
+		m.HandleFunc("GET /metrics/peaks", s.getPeaks)
+		m.HandleFunc("GET /native", s.getNative)
+		m.HandleFunc("GET /alerts", s.getAlerts)
+		m.HandleFunc("PUT /alerts/settings", s.putAlertSettings)
+		if !s.cfg.NativeAgent {
+			m.HandleFunc("POST /alerts/test", s.postAlertTest)
+		}
+		m.HandleFunc("GET /backup", s.getBackup)
+		m.HandleFunc("PUT /backup", s.putNativeBackup)
+		m.HandleFunc("GET /update", s.getUpdate)
+		return m
+	}
 	// monitoring
 	m.HandleFunc("GET /overview", s.getOverview)
 	m.HandleFunc("GET /metrics/host", s.getHostMetrics)
@@ -142,6 +168,9 @@ func (s *Node) Handler() http.Handler {
 	m.HandleFunc("GET /deploys/{id}", s.getDeploy)
 	m.HandleFunc("GET /deploys/{id}/logs", s.getDeployLogs)
 	m.HandleFunc("POST /deploys/{id}/cancel", s.postDeployCancel)
+	if s.cfg != nil && s.cfg.MonitorOnly {
+		return monitorOnly(m)
+	}
 	return m
 }
 

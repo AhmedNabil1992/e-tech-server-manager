@@ -14,6 +14,7 @@ func (s *Server) getSession(w http.ResponseWriter, r *http.Request) {
 		if u := snap.User(ss.User); u != nil {
 			out["authenticated"] = true
 			out["user"] = u.Name
+			out["native"] = s.cfg.Native
 			out["twoFactor"] = u.TOTP != nil
 			if u.TOTP != nil {
 				out["recoveryLeft"] = len(u.TOTP.Recovery)

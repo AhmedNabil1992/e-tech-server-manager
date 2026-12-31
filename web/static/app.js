@@ -8,12 +8,14 @@ import { apps } from "./apps.js";
 import { activity } from "./activity.js";
 import { storage } from "./storage.js";
 import { memory } from "./memory.js";
+import { services } from "./native.js";
 
 const root = document.getElementById("app");
 
 // Pages about one server live at #/<server-id>/<page>; the rest at #/<page>.
 const NODE_ROUTES = {
   overview: ["Overview", pages.overview],
+  services: ["Services & DB", services],
   containers: ["Containers", pages.containers],
   memory: ["Memory", memory],
   storage: ["Storage", storage],
@@ -37,14 +39,14 @@ let serverList = [];
 
 function brand(host) {
   return h("div", { class: "brand" }, h("img", { class: "brand-mark", src: "favicon.svg", alt: "" }),
-    h("div", {}, h("div", { class: "brand-name" }, "MG Server Gate"), host));
+    h("div", {}, h("div", { class: "brand-name" }, "E-Tech Server Manager"), host));
 }
 
 function footer() {
   const ext = { target: "_blank", rel: "noopener noreferrer" };
   return h("footer", { class: "foot" },
-    h("span", {}, "Created by ", h("a", { href: AUTHOR_URL, ...ext }, "Magdy Elsayyad")),
-    h("a", { class: "foot-repo", href: REPO_URL, ...ext }, githubIcon(), "Contribute on GitHub"));
+    h("span", {}, "Based on MG Server Gate by ", h("a", { href: AUTHOR_URL, ...ext }, "Magdy Elsayyad")),
+    h("a", { class: "foot-repo", href: REPO_URL, ...ext }, githubIcon(), "Upstream project"));
 }
 
 // ---- sign-in screens --------------------------------------------------------------
@@ -88,12 +90,16 @@ function loginScreen() {
 
 let navLinks = {}, hostEl = null, alertCount = null, switcher = null, offlineBox = null, serverTimer = null, serverBar = null;
 
+const nativeNodes = new Set(["overview", "services", "alerts"]);
+const allowedNode = k => session?.native ? nativeNodes.has(k) : k !== "services";
+const allowedGlobal = k => !session?.native || !["apps","all-domains"].includes(k);
+
 function shell() {
   navLinks = {};
   const link = (k, label, ic = k) => { const a = h("a", { href: "#/" + k }, icon(ic), label); navLinks[k] = a; return a; };
   switcher = h("select", { "aria-label": "Server", class: "switcher", onchange: e => { location.hash = `#/${encodeURIComponent(e.target.value)}/${currentPage()}`; } });
-  const nodeNav = h("nav", { class: "nav", "aria-label": "This server" }, Object.entries(NODE_ROUTES).map(([k, [label]]) => link(k, label)));
-  const globalNav = h("nav", { class: "nav", "aria-label": "Gate" }, Object.entries(GLOBAL_ROUTES).map(([k, [label, , ic]]) => link(k, label, ic)));
+  const nodeNav = h("nav", { class: "nav", "aria-label": "This server" }, Object.entries(NODE_ROUTES).filter(([k]) => allowedNode(k)).map(([k, [label]]) => link(k, label, k === "services" ? "servers" : k)));
+  const globalNav = h("nav", { class: "nav", "aria-label": "Gate" }, Object.entries(GLOBAL_ROUTES).filter(([k]) => allowedGlobal(k)).map(([k, [label, , ic]]) => link(k, label, ic)));
   alertCount = h("span", { class: "count", hidden: true });
   navLinks.alerts.append(alertCount);
   hostEl = h("div", { class: "brand-host" });
@@ -197,7 +203,8 @@ function renderServerBar(s) {
 
 const app = {
   get user() { return session?.user; },
-  setHost(n) { if (hostEl && n) { hostEl.textContent = n; document.title = `${n} · MG Server Gate`; } },
+  get native() { return !!session?.native; },
+  setHost(n) { if (hostEl && n) { hostEl.textContent = n; document.title = `${n} · E-Tech Server Manager`; } },
   setAlertCount(n) { if (alertCount) { alertCount.textContent = String(n); alertCount.hidden = !n; } },
   refreshServers: () => refreshServers().catch(() => {}),
   get servers() { return serverList; },
@@ -219,14 +226,16 @@ function parse() {
 
 function route() {
   if (!session?.authenticated) return;
-  const r = parse();
+  let r = parse();
+  if (r.global && !allowedGlobal(r.global)) r = {global:"dashboard"};
+  if (r.page && !allowedNode(r.page)) r.page = "overview";
   let main = document.getElementById("main");
   if (!main) main = shell();
   const changed = r.sid && r.sid !== current.id;
   if (r.sid) { current.id = r.sid; page = r.page; }
   if (changed) { app.setAlertCount(0); hostEl.textContent = ""; renderSwitcher(); }
   // Node links point at the current server; the active one is marked.
-  for (const k of Object.keys(NODE_ROUTES)) navLinks[k].setAttribute("href", href(k));
+  for (const k of Object.keys(NODE_ROUTES)) navLinks[k]?.setAttribute("href", href(k));
   const key = r.global || r.page;
   Object.entries(navLinks).forEach(([k, a]) => k === key ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current"));
   if (offlineBox) offlineBox.hidden = !!r.global;

@@ -1,2 +1,8 @@
 .env
 state/
+
+dist/
+*.pem
+*.key
+config.env
+mysql-monitor.cnf

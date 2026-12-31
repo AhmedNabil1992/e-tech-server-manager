@@ -61,6 +61,7 @@ type Manager struct {
 	cert    tls.Certificate
 	coreFP  string
 	version string
+	source  netip.Addr // optional literal VPN source; set before Run
 
 	mu     sync.Mutex
 	conns  map[string]*conn
@@ -155,7 +156,14 @@ func (m *Manager) transport(a store.Agent) *http.Transport {
 	return tr
 }
 
+// BindVPNSource is called before starting the fleet or serving HTTP.
+func (m *Manager) BindVPNSource(addr netip.Addr) { m.source = addr }
+
 func (m *Manager) newTransport(cert tls.Certificate, fp func() string) *http.Transport {
+	dialer := &net.Dialer{Timeout: 8 * time.Second, KeepAlive: 30 * time.Second}
+	if m.source.IsValid() {
+		dialer.LocalAddr = &net.TCPAddr{IP: net.IP(m.source.AsSlice())}
+	}
 	return &http.Transport{
 		TLSClientConfig: &tls.Config{
 			MinVersion:   tls.VersionTLS13,
@@ -165,7 +173,7 @@ func (m *Manager) newTransport(cert tls.Certificate, fp func() string) *http.Tra
 			InsecureSkipVerify:    true,
 			VerifyPeerCertificate: link.PinPeer(fp, nil),
 		},
-		DialContext:           (&net.Dialer{Timeout: 8 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+		DialContext:           dialer.DialContext,
 		TLSHandshakeTimeout:   8 * time.Second,
 		ResponseHeaderTimeout: 6 * time.Minute, // a Docker prune may take 5 minutes
 		IdleConnTimeout:       90 * time.Second,

@@ -8,6 +8,7 @@ import {
 import { peaksCard, containerPeaks, clearContainerPeaks } from "./peaks.js";
 import { twoFactorCard, codeField } from "./twofactor.js";
 import { serverApps } from "./apps.js";
+import { nativeCards, serviceCount } from "./native.js";
 import { logView } from "./logfilter.js";
 import { composeButton } from "./compose.js";
 
@@ -57,12 +58,13 @@ export function overview(root, app) {
   const server = () => app.servers.find(s => s.id === sid) || { id: sid, name: current.name || sid };
   // An unreachable server is explained by the request's own error.
   const peaks = peaksCard(() => [server()], () => true, { single: true });
-  const apps = serverApps(sid);
+  const apps = app.native ? null : serverApps(sid);
+  const nativeBox = h("div", {});
   root.append(h("div", { class: "page" },
     pageHead("Overview", null),
-    alertsBox, tiles, apps.el,
+    alertsBox, tiles, apps?.el, app.native ? nativeBox : null,
     h("div", { class: "row" }, h("span", { class: "muted small" }, "History"), rangeSeg),
-    chartGrid, peaks.el));
+    chartGrid, app.native ? null : peaks.el));
 
   function tile(label, value, unit, foot, bar) {
     return h("div", { class: "card tile" }, h("div", { class: "tile-label" }, label),
@@ -75,16 +77,17 @@ export function overview(root, app) {
     const x = o.host;
     app.setHost(x.hostname);
     app.setAlertCount(o.alerts.length);
-    const c = o.containers, d = o.domains;
+    const c = o.containers, d = o.domains, units = serviceCount(o);
+    if (app.native) nativeBox.replaceChildren(nativeCards(o.native));
     tiles.replaceChildren(
       tile("CPU", pct(x.cpu), null, `${x.cpus} cores · load ${x.load1.toFixed(2)} / ${x.load5.toFixed(2)} / ${x.load15.toFixed(2)}`, meter(x.cpu)),
       tile("Memory", bytes(x.memUsed), `of ${bytes(x.memTotal)}`, `${pct(x.memPct)} used${x.swapTotal ? ` · swap ${bytes(x.swapUsed)}` : ""}`, meter(x.memPct)),
       tile("Disk", x.diskTotal ? bytes(x.diskUsed) : "–", x.diskTotal ? `of ${bytes(x.diskTotal)}` : null,
         x.diskTotal ? `${pct(x.diskPct)} used` : "Mount the host root at /host/root to see disk usage", x.diskTotal ? meter(x.diskPct, 75, 85) : null),
       tile("Network", rate(x.netRx), "in", `${rate(x.netTx)} out`),
-      tile("Containers", String(c.running), `of ${c.total} running`,
+      app.native ? tile("Required services", units ? String(units.active) : "–", units ? `of ${units.total} active` : null, "Read-only systemd monitoring") : tile("Containers", String(c.running), `of ${c.total} running`,
         c.error ? c.error : c.unhealthy ? `${c.unhealthy} unhealthy · ${c.stopped} stopped` : `${c.stopped} stopped`),
-      tile("Domains", String(d.enabled), `of ${d.total} live`, d.certIssues ? `${d.certIssues} need certificate attention` : `${d.https} with HTTPS`),
+      app.native ? tile("Database", o.native?.database?.state || "Not configured", null, o.native?.database?.version || "MySQL / MariaDB") : tile("Domains", String(d.enabled), `of ${d.total} live`, d.certIssues ? `${d.certIssues} need certificate attention` : `${d.https} with HTTPS`),
       tile("Uptime", x.uptime ? duration(x.uptime) : "–", null, x.kernel ? `Kernel ${x.kernel}` : null),
       tile(current.id === "local" ? "Gate itself" : "Agent itself", bytes(o.gate.rss), "RAM", `${o.gate.version} · up ${duration(o.gate.uptime)}`),
     );
@@ -110,8 +113,8 @@ export function overview(root, app) {
 
   const s1 = poll(load, 15000);
   const s2 = poll(loadCharts, 30000);
-  const s3 = poll(peaks.refresh, 60000);
-  return () => { s1(); s2(); s3(); apps.destroy(); peaks.destroy(); Object.values(charts).forEach(c => c.destroy()); };
+  const s3 = app.native ? () => {} : poll(peaks.refresh, 60000);
+  return () => { s1(); s2(); s3(); apps?.destroy(); peaks.destroy(); Object.values(charts).forEach(c => c.destroy()); };
 }
 
 // ---- Containers -------------------------------------------------------------------
@@ -795,8 +798,8 @@ export function alerts(root, app) {
       h("p", {}, "The core watches this server and sends its alerts through the core's webhook, Telegram, ntfy or email. It also tells you when this server stops answering."),
       h("div", { class: "stack small" },
         h("div", {}, `CPU above ${lim(s.cpuPct)}, memory above ${lim(s.memPct)}, disk above ${lim(s.diskPct)}, for ${s.forMinutes} min`),
-        h("div", {}, `Container memory that keeps growing: ${s.memGrowth ? "on" : "off. If it is on in the core, update this agent."}`),
-        h("div", {}, `Containers: ${s.containerDown ? "on" : "off"} · Certificates: ${s.certDays > 0 ? `within ${s.certDays} days` : "off"}`)),
+        app.native ? h("div", {}, "Required systemd units and the configured local database are checked automatically.") : h("div", {}, `Container memory that keeps growing: ${s.memGrowth ? "on" : "off. If it is on in the core, update this agent."}`),
+        app.native ? null : h("div", {}, `Containers: ${s.containerDown ? "on" : "off"} · Certificates: ${s.certDays > 0 ? `within ${s.certDays} days` : "off"}`)),
       h("div", { class: "form-actions" }, h("a", { class: "btn", href: "#/local/alerts" }, "Change on the core"))));
   }
 
@@ -842,9 +845,9 @@ export function alerts(root, app) {
       h("div", { class: "card-head" }, h("h2", {}, "When to alert")),
       h("p", { class: "muted small" }, "These apply to every server. The core sends the alerts for all of them, and tells you when one stops answering."),
       h("div", { class: "grid grid-4" }, field("CPU above (%)", f.cpuPct), field("Memory above (%)", f.memPct), field("Disk above (%)", f.diskPct), field("For (minutes)", f.forMinutes)),
-      check("A container crashes, restart-loops or turns unhealthy, or a PM2 app keeps crashing", f.containerDown, "Restarting 5 times in 10 minutes counts as a loop. Containers you stop from the gate don't count."),
-      h("div", { class: "grid grid-4" }, field("Certificate expires within (days)", f.certDays), field("Repeat at most every (minutes)", f.cooldownMin)),
-      check("A container's memory keeps growing", f.memGrowth, "It rose steadily for more than a day, by at least 20% and 100 MB a day."),
+      app.native ? h("p", {class:"muted"}, "Required services and the configured MySQL/MariaDB check alert automatically.") : check("A container crashes, restart-loops or turns unhealthy, or a PM2 app keeps crashing", f.containerDown, "Restarting 5 times in 10 minutes counts as a loop. Containers you stop from the gate don't count."),
+      h("div", { class: "grid grid-4" }, app.native ? null : field("Certificate expires within (days)", f.certDays), field("Repeat at most every (minutes)", f.cooldownMin)),
+      app.native ? null : check("A container's memory keeps growing", f.memGrowth, "It rose steadily for more than a day, by at least 20% and 100 MB a day."),
       h("p", { class: "muted small" }, "Set a threshold to 0 to turn it off. Certificates renew when a third of their lifetime is left (30 days of 90, 15 of 45), so a certificate threshold below that alerts only when renewal fails."),
       h("fieldset", {}, h("legend", {}, "Webhook"), field("URL", f.webhookURL, "Slack, Discord, Mattermost or any JSON endpoint")),
       h("fieldset", {}, h("legend", {}, "Telegram"),

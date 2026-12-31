@@ -65,8 +65,10 @@ func New(ctx context.Context, d Deps) *Server {
 	s.cfSwitch.Store(d.Store.Snapshot().TrustCloudflare)
 	s.acts = newActivity(ctx, d.Config.DataDir)
 	s.apps = deploy.NewManager(ctx, d.Store, nodeCaller{s}, s.notifyDeploy)
-	s.apps.Resume()
-	go s.apps.Run(ctx)
+	if !d.Config.Native {
+		s.apps.Resume()
+		go s.apps.Run(ctx)
+	}
 	go func() {
 		t := time.NewTicker(10 * time.Minute)
 		defer t.Stop()

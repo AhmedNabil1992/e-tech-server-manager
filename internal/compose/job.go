@@ -246,6 +246,12 @@ func (r *Runner) launch(ctx context.Context, j *Job, q Request) (string, error) 
 // ensureImage downloads the runner image when it is missing, and refreshes it in the
 // background twice a day, as deploys do: a server without apps has nothing else that does.
 func (r *Runner) ensureImage(ctx context.Context) error {
+	if strings.HasSuffix(r.image, ":local") {
+		if _, err := r.dc.ImageInspect(ctx, r.image); err != nil {
+			return fmt.Errorf("local runner %s is not available; build or load it on this server: %w", r.image, err)
+		}
+		return nil // never pull a local tag from a public registry
+	}
 	_, err := r.dc.ImageInspect(ctx, r.image)
 	if err != nil && !docker.IsNotFound(err) {
 		return err

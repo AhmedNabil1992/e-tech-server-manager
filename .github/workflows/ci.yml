@@ -4,6 +4,8 @@ name: CI
 # on code from forks.
 on:
   pull_request:
+  push:
+    branches: [master, etech/**]
 
 permissions:
   contents: read
@@ -24,5 +26,15 @@ jobs:
         with:
           go-version-file: go.mod
 
+      - run: go mod download
+      - run: go mod verify
       - run: go vet ./...
-      - run: go test ./...
+      # Permit loopback for mock HTTP and Unix socket tests, but prevent any
+      # notification/uptime test from contacting an external destination.
+      - name: Test offline
+        run: |
+          sudo unshare --net -- bash -eu -c '
+            ip link set lo up
+            exec runuser -u "$1" -- env HOME="$2" PATH="$3" GOPROXY=off GOTOOLCHAIN=local go test ./...
+          ' _ "$(id -un)" "$HOME" "$PATH"
+      - run: CGO_ENABLED=0 go build ./cmd/gate ./cmd/agent

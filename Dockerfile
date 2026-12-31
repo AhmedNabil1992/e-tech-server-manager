@@ -8,20 +8,22 @@
 #   core (default):  docker build -t mg-server-gate .
 #   agent:           docker build --target agent -t mg-server-gate-agent .
 #   deploy runner:   docker build --target runner -t mg-server-gate-runner .
-FROM --platform=$BUILDPLATFORM golang:1.27-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS build
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS build
 WORKDIR /src
+ENV GOTOOLCHAIN=local
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
 ARG VERSION=dev
-ARG IMAGE=ghcr.io/magdyelsayyad/mg-server-gate:latest
-ARG AGENT_IMAGE=ghcr.io/magdyelsayyad/mg-server-gate-agent:latest
+ARG IMAGE=e-tech-server-manager:local
+ARG AGENT_IMAGE=e-tech-server-manager-agent:local
+ARG RUNNER_IMAGE=e-tech-server-manager-runner:local
 ARG TARGETOS TARGETARCH
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath \
-    -ldflags "-s -w -X main.version=${VERSION} -X main.image=${IMAGE} -X main.agentImage=${AGENT_IMAGE}" \
+    -ldflags "-s -w -X main.version=${VERSION} -X main.image=${IMAGE} -X main.agentImage=${AGENT_IMAGE} -X servergate/internal/deploy.DefaultRunnerImage=${RUNNER_IMAGE}" \
     -o /out/mg-gate ./cmd/gate && \
     CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath \
-    -ldflags "-s -w -X main.version=${VERSION} -X main.image=${AGENT_IMAGE}" \
+    -ldflags "-s -w -X main.version=${VERSION} -X main.image=${AGENT_IMAGE} -X servergate/internal/deploy.DefaultRunnerImage=${RUNNER_IMAGE}" \
     -o /out/mg-agent ./cmd/agent
 
 # distroless/static: CA certificates and tzdata, no shell or package manager.

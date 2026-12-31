@@ -41,14 +41,9 @@ type crashWatch struct {
 // WatchCrashes makes Evaluate look for apps that crash and come back too. Call it before
 // the collector runs.
 func (m *Manager) WatchCrashes(dc *docker.Client) {
-	m.crash.dc = dc
-	m.crash.list = func() ([]docker.Container, error) {
-		list, _, err := m.col.Containers()
-		return list, err
-	}
+	m.WatchContainerCrashes(dc)
 	m.crash.procs = m.col.PM2Watch()
 	m.crash.ask = func(ctx context.Context, d pm2.Daemon) ([]pm2.App, error) {
-		// The helper runs from this container's own image, as on the Memory page.
 		host, err := os.Hostname()
 		if err != nil {
 			return nil, err
@@ -58,6 +53,15 @@ func (m *Manager) WatchCrashes(dc *docker.Client) {
 			return nil, err
 		}
 		return pm2.Call(ctx, dc, self.Image, d, pm2.Request{Action: "list"})
+	}
+}
+
+// WatchContainerCrashes monitors Docker without invoking PM2 helper containers.
+func (m *Manager) WatchContainerCrashes(dc *docker.Client) {
+	m.crash.dc = dc
+	m.crash.list = func() ([]docker.Container, error) {
+		list, _, err := m.col.Containers()
+		return list, err
 	}
 }
 
@@ -72,7 +76,9 @@ func (w *crashWatch) check(on bool, now time.Time, cond map[string]string) {
 		return
 	}
 	w.checkContainers(now, cond)
-	w.checkPM2(now, cond)
+	if w.procs != nil {
+		w.checkPM2(now, cond)
+	}
 }
 
 // restarts is when one app was restarted lately, and the alert that is open about it.

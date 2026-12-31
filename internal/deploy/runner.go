@@ -43,7 +43,7 @@ const KeepRuns = 10
 
 // DefaultRunnerImage is the image deploys run in: git, ssh and the docker CLI with
 // compose. GATE_RUNNER_IMAGE overrides it.
-const DefaultRunnerImage = "ghcr.io/magdyelsayyad/mg-server-gate-runner:latest"
+var DefaultRunnerImage = "e-tech-server-manager-runner:local"
 
 // BusyError says the app is already deploying into that folder on this server.
 type BusyError struct{ Run *Run }
@@ -150,6 +150,12 @@ func (r *Runner) Start(ctx context.Context, s Spec) (*Run, error) {
 // ensureImage pulls the runner image when it is missing, and refreshes it in the
 // background twice a day.
 func (r *Runner) ensureImage(ctx context.Context) error {
+	if strings.HasSuffix(r.image, ":local") {
+		if _, err := r.dc.ImageInspect(ctx, r.image); err != nil {
+			return fmt.Errorf("local runner %s is not available; build or load it on this server: %w", r.image, err)
+		}
+		return nil // never pull a local tag from a public registry
+	}
 	if _, err := r.dc.ImageInspect(ctx, r.image); err != nil {
 		log.Printf("deploy: pulling the runner image %s", r.image)
 		if err := r.dc.PullImage(ctx, r.image); err != nil {

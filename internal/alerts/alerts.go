@@ -20,6 +20,7 @@ import (
 
 	"servergate/internal/docker"
 	"servergate/internal/metrics"
+	"servergate/internal/native"
 	"servergate/internal/store"
 )
 
@@ -38,7 +39,8 @@ type Firing struct {
 }
 
 type Manager struct {
-	crash crashWatch // apps that crash and come back
+	crash  crashWatch
+	Native *native.Monitor // set once before starting sampling // apps that crash and come back
 
 	st  *store.Store
 	col *metrics.Collector
@@ -139,6 +141,14 @@ func (m *Manager) Evaluate() {
 		}
 	}
 
+	if m.Native != nil {
+		for k, v := range m.Native.DiskProblems(now, a.DiskPct) {
+			cond[k] = v
+		}
+		for k, v := range m.Native.Problems(now) {
+			cond[k] = v
+		}
+	}
 	m.finish(now, a, cond)
 }
 

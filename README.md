@@ -1,3 +1,17 @@
+# E-Tech Server Manager
+
+**Native Linux fleet monitoring over SoftEther VPN** — one dedicated core and a
+non-root agent on each managed host. No Docker or database backend is needed.
+The dashboard monitors host resources, required systemd units, selected disk
+paths, MySQL/MariaDB status counters, uptime checks and alerts.
+
+Start with [the native deployment and acceptance guide](PRODUCTION.md). This is a
+staging release candidate: do not deploy it to critical servers without testing.
+The legacy upstream Docker workflow is retained below for reference only and is
+not maintained for E-Tech's native profile.
+
+---
+
 <img src="web/static/favicon.svg" width="72" height="72" alt="">
 
 # MG Server Gate

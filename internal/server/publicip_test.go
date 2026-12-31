@@ -3,9 +3,12 @@ package server
 import (
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"servergate/internal/config"
 )
 
 const fibTrie = `Main:
@@ -73,5 +76,39 @@ func TestCoreAllow(t *testing.T) {
 	// No host /proc at all.
 	if got := coreAllow(req("panel.example.com"), filepath.Join(t.TempDir(), "none")); got != corePlaceholder {
 		t.Fatalf("no proc: %q", got)
+	}
+}
+
+func TestVPNAgentAddresses(t *testing.T) {
+	allow, bind := vpnAgentAddresses(netip.MustParseAddr("192.168.30.10"), "192.168.30.20")
+	if allow != "192.168.30.10" || bind != "192.168.30.20" {
+		t.Fatalf("unexpected addresses %q %q", allow, bind)
+	}
+	allow, bind = vpnAgentAddresses(netip.Addr{}, "8.8.8.8")
+	if allow != "<core-vpn-ip>" || bind != "<agent-vpn-ip>" {
+		t.Fatalf("unsafe fallback %q %q", allow, bind)
+	}
+}
+
+func TestVPNServerInputRejectsPublicAndDNS(t *testing.T) {
+	s := &Server{cfg: &config.Config{FleetVPNIP: netip.MustParseAddr("192.168.30.10")}}
+	for _, a := range []string{"8.8.8.8", "example.com", "127.0.0.1", "0.0.0.0"} {
+		if _, _, err := s.checkServerInput(serverInput{Name: "node", Address: a, Port: 7443}); err == nil {
+			t.Errorf("VPN core accepted %s", a)
+		}
+	}
+	if _, addr, err := s.checkServerInput(serverInput{Name: "node", Address: "192.168.30.20", Port: 7443}); err != nil || addr != "192.168.30.20" {
+		t.Fatalf("VPN core rejected private agent: %s %v", addr, err)
+	}
+}
+
+func TestNativeCoreProxyPolicy(t *testing.T) {
+	for _, path := range []string{"containers", "nginx/config", "docker/storage", "deploys", "disk/folders", "metrics/memory"} {
+		if nativeNodeRoute("GET", path, false) {
+			t.Fatalf("unsafe remote route %s", path)
+		}
+	}
+	if !nativeNodeRoute("GET", "native", false) || nativeNodeRoute("PUT", "alerts/settings", false) || !nativeNodeRoute("PUT", "alerts/settings", true) || nativeNodeRoute("POST", "update", true) {
+		t.Fatal("incorrect native policy")
 	}
 }

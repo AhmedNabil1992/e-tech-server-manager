@@ -14,18 +14,23 @@ import (
 	"time"
 
 	"servergate/internal/auth"
+	"servergate/internal/config"
 	"servergate/internal/fleet"
 	"servergate/internal/node"
 	"servergate/internal/store"
 )
 
 // agentImage is the agent image named in install commands. main sets it.
-var AgentImage = "ghcr.io/magdyelsayyad/mg-server-gate-agent:latest"
+var AgentImage = "e-tech-server-manager-agent:local"
 
 // nodeAPI serves /api/s/{sid}/{rest...}: in process for the core's own server,
 // through the pinned mutual-TLS link for an agent.
 func (s *Server) nodeAPI(w http.ResponseWriter, r *http.Request, u store.User) {
 	sid := r.PathValue("sid")
+	if s.cfg.Native && !nativeNodeRoute(r.Method, r.PathValue("rest"), sid == fleet.LocalID) {
+		writeErr(w, http.StatusForbidden, "native monitoring: this operation is disabled")
+		return
+	}
 	r2 := r.Clone(r.Context())
 	r2.URL.Path, r2.URL.RawPath = "/"+r.PathValue("rest"), ""
 	r2.Header.Set(node.UserHeader, u.Name)
@@ -86,7 +91,9 @@ func (s *Server) getServers(w http.ResponseWriter, r *http.Request, _ store.User
 	}
 	// The core's own address: its first public IP, for the server header.
 	addr := ""
-	if ip := strings.Split(coreAllow(r, s.cfg.HostProc), ",")[0]; ip != corePlaceholder {
+	if s.cfg.FleetVPNIP.IsValid() {
+		addr = s.cfg.FleetVPNIP.String()
+	} else if ip := strings.Split(coreAllow(r, s.cfg.HostProc), ",")[0]; ip != corePlaceholder {
 		addr = ip
 	}
 	out := []serverView{{ID: fleet.LocalID, Name: name, Local: true, Address: addr, Status: local}}
@@ -94,7 +101,7 @@ func (s *Server) getServers(w http.ResponseWriter, r *http.Request, _ store.User
 		out = append(out, serverView{ID: a.ID, Name: a.Name, Address: a.Address, Port: a.Port,
 			Created: a.Created, Paired: a.Paired, Status: s.fleet.Status(a.ID)})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"servers": out, "version": s.Version})
+	writeJSON(w, http.StatusOK, map[string]any{"servers": out, "version": s.Version, "native": s.cfg.Native})
 }
 
 type serverInput struct {
@@ -113,6 +120,22 @@ func (in *serverInput) check() (name, addr string, err error) {
 	}
 	addr, err = fleet.CheckAddress(in.Address, in.Port)
 	return name, addr, err
+}
+
+// checkServerInput keeps a configured VPN fleet on literal private addresses.
+func (s *Server) checkServerInput(in serverInput) (name, addr string, err error) {
+	name, addr, err = in.check()
+	if err == nil && s.cfg.Native && in.Port < 1024 {
+		return "", "", errors.New("native agent requires an unprivileged port (1024-65535)")
+	}
+	if err == nil && s.cfg.FleetVPNIP.IsValid() {
+		var ip netip.Addr
+		ip, err = config.PrivateVPNIP(addr)
+		if err == nil {
+			addr = ip.String()
+		}
+	}
+	return
 }
 
 // corePlaceholder stands in for an address the core cannot find. Agent setup rejects
@@ -142,9 +165,25 @@ func coreAllow(r *http.Request, proc string) string {
 	return corePlaceholder
 }
 
+func vpnAgentAddresses(core netip.Addr, target string) (allow, bind string) {
+	allow, bind = "<core-vpn-ip>", "<agent-vpn-ip>"
+	if core.IsPrivate() {
+		allow = core.String()
+	}
+	if a, err := config.PrivateVPNIP(target); err == nil {
+		bind = a.String()
+	}
+	return allow, bind
+}
+
 func (s *Server) tokenView(r *http.Request, a store.Agent) map[string]any {
 	tok := s.fleet.Token(a)
-	allow := coreAllow(r, s.cfg.HostProc)
+	allow, bind := vpnAgentAddresses(s.cfg.FleetVPNIP, a.Address)
+	if s.cfg.Native {
+		// Token is supplied on stdin by the operator, never in shell history or argv.
+		cmd := fmt.Sprintf("sudo ./scripts/install-native.sh agent --allow '%s' --bind '%s' --port %d", allow, bind, a.Port)
+		return map[string]any{"id": a.ID, "name": a.Name, "token": tok, "command": cmd, "allow": allow, "bind": bind, "port": a.Port, "native": true}
+	}
 	cmd := fmt.Sprintf(`sudo mkdir -p /opt/mg-server-gate-agent
 sudo docker run --rm -it \
   -v /var/run/docker.sock:/var/run/docker.sock \
@@ -152,9 +191,11 @@ sudo docker run --rm -it \
   %s setup \
   -token '%s' \
   -port %d \
-  -allow '%s'
-cd /opt/mg-server-gate-agent && sudo docker compose up -d`, AgentImage, tok, a.Port, allow)
-	return map[string]any{"id": a.ID, "name": a.Name, "token": tok, "command": cmd, "allow": allow, "port": a.Port}
+  -allow '%s' \
+  -bind '%s' \
+  -monitor-only=true
+cd /opt/mg-server-gate-agent && sudo docker compose up -d --pull never`, AgentImage, tok, a.Port, allow, bind)
+	return map[string]any{"id": a.ID, "name": a.Name, "token": tok, "command": cmd, "allow": allow, "bind": bind, "port": a.Port}
 }
 
 func (s *Server) postServer(w http.ResponseWriter, r *http.Request, _ store.User) {
@@ -163,7 +204,7 @@ func (s *Server) postServer(w http.ResponseWriter, r *http.Request, _ store.User
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	name, addr, err := in.check()
+	name, addr, err := s.checkServerInput(in)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
@@ -198,7 +239,7 @@ func (s *Server) putServer(w http.ResponseWriter, r *http.Request, _ store.User)
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	name, addr, err := in.check()
+	name, addr, err := s.checkServerInput(in)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
@@ -273,4 +314,15 @@ func (s *Server) deleteServer(w http.ResponseWriter, r *http.Request, _ store.Us
 	s.fleet.Changed(id)
 	s.apps.DropServer(id)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// Guard core-to-agent proxy requests too, including older agents.
+func nativeNodeRoute(method, path string, local bool) bool {
+	if method == http.MethodGet {
+		switch path {
+		case "overview", "native", "metrics/host", "metrics/peaks", "alerts", "update":
+			return true
+		}
+	}
+	return local && ((method == http.MethodPut && path == "alerts/settings") || (method == http.MethodPost && path == "alerts/test"))
 }

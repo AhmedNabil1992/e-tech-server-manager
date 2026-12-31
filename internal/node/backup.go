@@ -112,3 +112,14 @@ func (s *Node) putBackup(w http.ResponseWriter, r *http.Request) {
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "domains": len(next), "disabled": disabled})
 }
+
+// Native hosts do not have panel-managed domains. Accept empty settings restores
+// without contacting nginx; reject any attempt to introduce legacy domains.
+func (s *Node) putNativeBackup(w http.ResponseWriter, r *http.Request) {
+	var in NodeBackup
+	if err := httpx.ReadJSON(r, &in); err != nil || len(in.Domains) != 0 {
+		httpx.WriteErr(w, http.StatusBadRequest, "native monitoring does not restore managed domains")
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"domains": 0, "disabled": []string{}})
+}
