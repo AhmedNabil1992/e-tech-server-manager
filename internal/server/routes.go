@@ -49,4 +49,5 @@ func (s *Server) routes(m *http.ServeMux) {
 	m.HandleFunc("POST /api/2fa/disable", s.authed(s.postTwoFactorDisable))
 	m.HandleFunc("POST /api/backup", s.authed(s.postBackup))
 	m.HandleFunc("POST /api/restore", s.authed(s.postRestore))
+	m.HandleFunc("GET /api/activity", s.authed(s.getActivity))
 }
