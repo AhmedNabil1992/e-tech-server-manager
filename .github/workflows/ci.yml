@@ -37,4 +37,4 @@ jobs:
             ip link set lo up
             exec runuser -u "$1" -- env HOME="$2" PATH="$3" GOPROXY=off GOTOOLCHAIN=local go test ./...
           ' _ "$(id -un)" "$HOME" "$PATH"
-      - run: CGO_ENABLED=0 go build ./cmd/gate ./cmd/agent
+      - run: CGO_ENABLED=0 go build ./cmd/gate ./cmd/agent ./cmd/nativebackup

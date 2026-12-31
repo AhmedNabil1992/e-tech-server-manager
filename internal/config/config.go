@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"servergate/internal/native"
+	"servergate/internal/nativebackup"
 	"strconv"
 	"strings"
 	"time"
@@ -88,6 +89,17 @@ func LoadCommon() (*Config, error) {
 		}
 		if c.NativeChecks.Disks, err = native.Disks(os.Getenv("GATE_DISKS")); err != nil {
 			return nil, err
+		}
+		c.NativeChecks.BackupStatusFile = strings.TrimSpace(os.Getenv("GATE_MYSQL_BACKUP_STATUS_FILE"))
+		if c.NativeChecks.BackupStatusFile != "" {
+			if !nativebackup.ValidPath(c.NativeChecks.BackupStatusFile) {
+				return nil, fmt.Errorf("GATE_MYSQL_BACKUP_STATUS_FILE must be an absolute local path")
+			}
+			age, e := time.ParseDuration(env("GATE_MYSQL_BACKUP_MAX_AGE", "36h"))
+			if e != nil || age < time.Hour || age > 30*24*time.Hour {
+				return nil, fmt.Errorf("GATE_MYSQL_BACKUP_MAX_AGE must be between 1h and 720h")
+			}
+			c.NativeChecks.BackupMaxAge = age
 		}
 		c.NativeChecks.DefaultsFile = strings.TrimSpace(os.Getenv("GATE_MYSQL_DEFAULTS_FILE"))
 		c.NativeChecks.Socket = env("GATE_MYSQL_SOCKET", "/run/mysqld/mysqld.sock")

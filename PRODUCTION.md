@@ -41,7 +41,7 @@ git rev-parse HEAD
 ```
 
 The build script refuses an uncommitted working tree. It creates static Go
-binaries and a SHA256SUMS file in `dist/`. Transfer the approved matching
+binaries (core, agent, optional backup worker) and a SHA256SUMS file in `dist/`. Transfer the approved matching
 binaries, checksum file, install script and systemd units securely to the
 appropriate hosts. Verify the expected commit/digests separately before running
 the installer; a checksum file alone is not proof of provenance. If building for
@@ -212,7 +212,7 @@ paths the existing core disk percentage threshold is used.
 - Test encryption/restoration of core settings backup on a disposable core.
   The exported settings do **not** back up database contents, application files,
   agent local configuration or historical metrics. Back those up separately;
-  monitor the success of existing database backup jobs, not only disk usage.
+  monitor the success of database backup jobs, not only disk usage. See [native encrypted MySQL/MariaDB backups](BACKUPS.md) for the optional independent worker and safe restore-test procedure.
 - For updates, manually build and verify reviewed revision, retain previous binary
   and backup state/config, stop only `etech-gate` or `etech-agent` using systemctl,
   replace its binary, and start it again. Roll back the binary if a check fails.
@@ -231,7 +231,8 @@ paths the existing core disk percentage threshold is used.
 | Linux services, disk paths, local DB status | Implemented; configure actual names and test real versions |
 | Browser UI | Native nav, per-server state, DB counters and alert display |
 | Alert channels | Core relays incidents; configure/test the chosen existing channel yourself |
-| Laravel scheduler heartbeat, Supervisor per-process status, DB backups | Not implemented; separate monitoring work |
+| Native MySQL/MariaDB backups | Optional independent encrypted Restic worker; see [BACKUPS.md](BACKUPS.md); live backup and test restore not yet verified |
+| Laravel scheduler heartbeat, Supervisor per-process status | Not implemented; separate monitoring work |
 | Service control, arbitrary SQL, deployments, nginx edits | Deliberately unavailable in this version |
 | Role-based users / enforce 2FA | Follow-up security work |
 | Load testing, full OS/package security audit, incident recovery | Pending |

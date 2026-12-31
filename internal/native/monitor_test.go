@@ -105,3 +105,12 @@ func TestNativeDisksAndConnectionAlert(t *testing.T) {
 		t.Fatal("unavailable database would incorrectly resolve alert")
 	}
 }
+
+func TestNativeBackupAlert(t *testing.T) {
+	m := New(Config{BackupStatusFile: "/var/lib/nonexistent-etech-test/status.json", BackupMaxAge: 36 * time.Hour})
+	m.sample(context.Background())
+	s := m.Latest()
+	if s.Backup == nil || s.Backup.State != "missing" || m.Problems(time.Now())["native.backup.missing"] == "" {
+		t.Fatalf("%+v", s.Backup)
+	}
+}

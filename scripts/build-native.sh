@@ -9,5 +9,6 @@ version="$(git rev-parse --short=12 HEAD)"
 mkdir -p dist
 CGO_ENABLED=0 go build -trimpath -ldflags "-X main.version=$version" -o dist/etech-gate ./cmd/gate
 CGO_ENABLED=0 go build -trimpath -ldflags "-X main.version=$version" -o dist/etech-agent ./cmd/agent
-(cd dist && sha256sum etech-gate etech-agent > SHA256SUMS)
+CGO_ENABLED=0 go build -trimpath -o dist/etech-backup ./cmd/nativebackup
+(cd dist && sha256sum etech-gate etech-agent etech-backup > SHA256SUMS)
 echo "Built revision $version in dist; review and transfer binaries and SHA256SUMS together."

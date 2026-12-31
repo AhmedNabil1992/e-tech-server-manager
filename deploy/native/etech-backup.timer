@@ -1,0 +1,11 @@
+[Unit]
+Description=Schedule E-Tech encrypted database backups
+
+[Timer]
+OnCalendar=*-*-* 03:00:00
+RandomizedDelaySec=15m
+Persistent=true
+Unit=etech-backup.service
+
+[Install]
+WantedBy=timers.target

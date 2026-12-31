@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"servergate/internal/nativebackup"
 	"strconv"
 	"strings"
 	"sync"
@@ -87,17 +88,20 @@ type Database struct {
 }
 
 type Snapshot struct {
-	CheckedAt time.Time `json:"checkedAt"`
-	Services  []Service `json:"services"`
-	Disks     []Disk    `json:"disks"`
-	Database  *Database `json:"database,omitempty"`
+	CheckedAt time.Time          `json:"checkedAt"`
+	Services  []Service          `json:"services"`
+	Disks     []Disk             `json:"disks"`
+	Database  *Database          `json:"database,omitempty"`
+	Backup    *nativebackup.View `json:"backup,omitempty"`
 }
 
 type Config struct {
-	Services     []string
-	Disks        []string
-	DefaultsFile string // optional local client option file, never read or sent by the API
-	Socket       string // local Unix socket
+	Services         []string
+	Disks            []string
+	DefaultsFile     string // optional local client option file, never read or sent by the API
+	Socket           string // local Unix socket
+	BackupStatusFile string
+	BackupMaxAge     time.Duration
 }
 
 type Monitor struct {
@@ -116,6 +120,9 @@ func New(cfg Config) *Monitor {
 	}
 	for _, path := range cfg.Disks {
 		m.last.Disks = append(m.last.Disks, Disk{Path: path, State: "unknown"})
+	}
+	if cfg.BackupStatusFile != "" {
+		m.last.Backup = &nativebackup.View{State: "unknown", MaxAgeSeconds: int64(cfg.BackupMaxAge.Seconds())}
 	}
 	if cfg.DefaultsFile != "" {
 		m.last.Database = &Database{State: "unknown"}
@@ -163,6 +170,14 @@ func (m *Monitor) sample(ctx context.Context) {
 		go func() {
 			defer wg.Done()
 			out.Database = m.database(ctx)
+		}()
+	}
+	if m.cfg.BackupStatusFile != "" {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			v := nativebackup.ReadView(m.cfg.BackupStatusFile, m.cfg.BackupMaxAge, time.Now())
+			out.Backup = &v
 		}()
 	}
 	wg.Wait()
@@ -288,6 +303,17 @@ func (m *Monitor) Problems(now time.Time) map[string]string {
 		}
 		if max := d.Metrics["max_connections"]; d.State == "healthy" && max > 0 && 100*float64(d.Metrics["threads_connected"])/float64(max) >= 90 {
 			out["native.db.connections"] = "MySQL/MariaDB is using at least 90% of its connection limit"
+		}
+	}
+	if b := s.Backup; b != nil {
+		switch b.State {
+		case "healthy", "running", "first-backup-running": // first run is explicitly shown as not protected yet
+		case "failed":
+			out["native.backup.failed"] = "Last local MySQL/MariaDB backup failed"
+		case "overdue":
+			out["native.backup.overdue"] = "Last successful local database backup is overdue"
+		default:
+			out["native.backup.missing"] = "Local database backup success status is missing or unavailable"
 		}
 	}
 	for _, disk := range s.Disks {

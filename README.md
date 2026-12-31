@@ -3,7 +3,9 @@
 **Native Linux fleet monitoring over SoftEther VPN** — one dedicated core and a
 non-root agent on each managed host. No Docker or database backend is needed.
 The dashboard monitors host resources, required systemd units, selected disk
-paths, MySQL/MariaDB status counters, uptime checks and alerts.
+paths, MySQL/MariaDB status counters, uptime checks and alerts. Optional
+[native encrypted database backups](BACKUPS.md) report success/failure without
+exposing dumps or credentials to the dashboard.
 
 Start with [the native deployment and acceptance guide](PRODUCTION.md). This is a
 staging release candidate: do not deploy it to critical servers without testing.

@@ -3,6 +3,7 @@ package config
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestSampleIntervalBounds(t *testing.T) {
@@ -101,5 +102,24 @@ func TestNativeMode(t *testing.T) {
 	t.Setenv("GATE_MONITOR_ONLY", "off")
 	if _, err := LoadAgent(); err == nil {
 		t.Fatal("accepted mutable native agent")
+	}
+}
+
+func TestNativeBackupConfig(t *testing.T) {
+	t.Setenv("GATE_NATIVE", "on")
+	t.Setenv("GATE_MYSQL_BACKUP_STATUS_FILE", "/var/lib/etech-backup-status/status.json")
+	t.Setenv("GATE_MYSQL_BACKUP_MAX_AGE", "36h")
+	c, err := LoadCommon()
+	if err != nil || c.NativeChecks.BackupMaxAge != 36*time.Hour {
+		t.Fatalf("%+v %v", c, err)
+	}
+	t.Setenv("GATE_MYSQL_BACKUP_MAX_AGE", "3m")
+	if _, err := LoadCommon(); err == nil {
+		t.Fatal("accepted unsafe backup age")
+	}
+	t.Setenv("GATE_MYSQL_BACKUP_MAX_AGE", "36h")
+	t.Setenv("GATE_MYSQL_BACKUP_STATUS_FILE", "relative")
+	if _, err := LoadCommon(); err == nil {
+		t.Fatal("accepted relative backup status")
 	}
 }
