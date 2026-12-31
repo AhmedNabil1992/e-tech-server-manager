@@ -6,6 +6,7 @@ Generated from the git history; do not edit by hand.
 
 ### Added
 
+- Add an activity log: who did what in the panel, and when (#34) ([73407d1](https://github.com/MagdyElsayyad/mg-server-manager/commit/73407d1))
 - Add two-factor sign-in (TOTP) with recovery codes (#35) ([9a6d6a0](https://github.com/MagdyElsayyad/mg-server-manager/commit/9a6d6a0))
 - Add alerts for apps that crash and come back (containers and PM2) (#32) ([6e6d40a](https://github.com/MagdyElsayyad/mg-server-manager/commit/6e6d40a))
 - Add a tip and an optional alert for containers whose memory keeps growing (#38) ([463d625](https://github.com/MagdyElsayyad/mg-server-manager/commit/463d625))
