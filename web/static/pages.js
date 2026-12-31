@@ -2,10 +2,11 @@ import { h, icon } from "./dom.js";
 import { createChart } from "./chart.js";
 import {
   api, node, nodeOf, nodePath, href, current, ApiError, bytes, rate, pct, duration, ago, daysLeft, toast, fail, busy, confirmDialog, drawer, badge,
-  empty, field, check, meter, poll, streamInto,
+  empty, field, check, meter, poll,
 } from "./lib.js";
 import { peaksCard, containerPeaks, clearContainerPeaks } from "./peaks.js";
 import { serverApps } from "./apps.js";
+import { logView } from "./logfilter.js";
 
 const RANGES = [["1h", "1 hour"], ["6h", "6 hours"], ["24h", "24 hours"], ["168h", "7 days"]];
 
@@ -197,22 +198,16 @@ export function containers(root) {
 }
 
 export function showLogs(path, name) {
-  const pre = h("pre", { class: "out logs", tabindex: "0", "aria-label": `Logs for ${name}` });
+  const log = logView(`Logs for ${name}`);
   const tail = h("select", { "aria-label": "Lines" }, ["200", "1000", "5000"].map(v => h("option", { value: v }, `Last ${v} lines`)));
   const follow = h("input", { type: "checkbox", checked: true });
   const ts = h("input", { type: "checkbox" });
   tail.style.width = "auto";
-  let ctrl = null;
-  const d = drawer(`Logs · ${name}`, h("div", { class: "row" }, tail, check("Follow", follow), check("Timestamps", ts)), pre);
-  const start = async () => {
-    ctrl?.abort();
-    ctrl = new AbortController();
-    pre.textContent = "";
-    const q = `?tail=${tail.value}&follow=${follow.checked ? 1 : 0}&timestamps=${ts.checked ? 1 : 0}`;
-    try { await streamInto(pre, nodePath(path) + q, ctrl.signal); } catch (e) { if (e.name !== "AbortError") pre.textContent = e.message; }
-  };
+  const d = drawer(`Logs · ${name}`, h("div", { class: "row" }, tail, check("Follow", follow), check("Timestamps", ts), log.search, log.count), log.err, log.pre);
+  const start = () =>
+    log.load(nodePath(path) + `?tail=${tail.value}&follow=${follow.checked ? 1 : 0}&timestamps=${ts.checked ? 1 : 0}`, Number(tail.value));
   [tail, follow, ts].forEach(x => x.addEventListener("change", start));
-  d.onClose(() => ctrl?.abort());
+  d.onClose(log.close);
   start();
 }
 
