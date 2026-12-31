@@ -14,6 +14,10 @@ Generated from the git history; do not edit by hand.
 - Fix alerts that were lost, repeated or wrongly resolved (#28) ([2432621](https://github.com/MagdyElsayyad/mg-server-manager/commit/2432621))
 - Fix a deploy test that failed at random ([fa22815](https://github.com/MagdyElsayyad/mg-server-manager/commit/fa22815))
 
+### Changed
+
+- Renew certificates in the last third of their lifetime, with P-384 keys (#29) ([d075df5](https://github.com/MagdyElsayyad/mg-server-manager/commit/d075df5))
+
 ## 2026-12-30
 
 ### Added
