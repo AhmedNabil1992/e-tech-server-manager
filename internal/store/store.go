@@ -172,6 +172,10 @@ type AppTarget struct {
 	// PeaksWhileDeploying keeps recording the server's peaks during a deploy. Off, the
 	// default, a deploy's own load does not count as a peak.
 	PeaksWhileDeploying bool `json:"peaksWhileDeploying,omitempty"`
+
+	// CheckUp is how many seconds a deploy waits for the app's containers to come up
+	// before it counts as failed. 0, the default, trusts the command's exit code.
+	CheckUp int `json:"checkUp,omitempty"`
 }
 
 // AppRunRef is what the core remembers of the latest deploy on one server.
@@ -183,6 +187,9 @@ type AppRunRef struct {
 	Trigger  string    `json:"trigger,omitempty"`
 	Started  time.Time `json:"started,omitzero"`
 	Finished time.Time `json:"finished,omitzero"`
+	// Unchecked: the deploy asked for the check that the app came up, and the server
+	// was too old to run it.
+	Unchecked bool `json:"unchecked,omitempty"`
 }
 
 func (s *State) App(id string) *App {
