@@ -23,6 +23,7 @@ Generated from the git history; do not edit by hand.
 
 ### Changed
 
+- Keep image checks from private token addresses and from a timed-out check (#45) ([a4b29da](https://github.com/MagdyElsayyad/mg-server-manager/commit/a4b29da))
 - Check that an app came up after a deploy, and name roll backs (#33) ([48b0f37](https://github.com/MagdyElsayyad/mg-server-manager/commit/48b0f37))
 - Explain the certificate alert threshold against the new renewal window (#44) ([7483ae2](https://github.com/MagdyElsayyad/mg-server-manager/commit/7483ae2))
 - Renew certificates in the last third of their lifetime, with P-384 keys (#29) ([d075df5](https://github.com/MagdyElsayyad/mg-server-manager/commit/d075df5))
