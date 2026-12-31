@@ -837,7 +837,7 @@ export function alerts(root, app) {
       h("div", { class: "card-head" }, h("h2", {}, "When to alert")),
       h("p", { class: "muted small" }, "These apply to every server. The core sends the alerts for all of them, and tells you when one stops answering."),
       h("div", { class: "grid grid-4" }, field("CPU above (%)", f.cpuPct), field("Memory above (%)", f.memPct), field("Disk above (%)", f.diskPct), field("For (minutes)", f.forMinutes)),
-      check("A container crashes, restart-loops or turns unhealthy", f.containerDown, "Containers you stop from the gate don't count."),
+      check("A container crashes, restart-loops or turns unhealthy, or a PM2 app keeps crashing", f.containerDown, "Restarting 5 times in 10 minutes counts as a loop. Containers you stop from the gate don't count."),
       h("div", { class: "grid grid-4" }, field("Certificate expires within (days)", f.certDays), field("Repeat at most every (minutes)", f.cooldownMin)),
       check("A container's memory keeps growing", f.memGrowth, "It rose steadily for more than a day, by at least 20% and 100 MB a day."),
       h("p", { class: "muted small" }, "Set a threshold to 0 to turn it off. Certificates renew when a third of their lifetime is left (30 days of 90, 15 of 45), so a certificate threshold below that alerts only when renewal fails."),

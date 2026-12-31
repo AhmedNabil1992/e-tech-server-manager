@@ -38,6 +38,8 @@ type Firing struct {
 }
 
 type Manager struct {
+	crash crashWatch // apps that crash and come back
+
 	st  *store.Store
 	col *metrics.Collector
 	mu  sync.Mutex
@@ -46,6 +48,7 @@ type Manager struct {
 	events  []Event
 	stops   map[string]stopMark // containers stopped from the gate: not an incident
 	relay   json.RawMessage     // package fleet's state
+	crashes json.RawMessage     // what the open crash alerts are about (see crash_saved.go)
 	dirty   bool                // something above is not saved yet
 
 	path       string
@@ -122,6 +125,7 @@ func (m *Manager) Evaluate() {
 			m.mu.Unlock()
 		}
 	}
+	m.checkCrashes(a.ContainerDown, now, cond)
 	if a.CertDays > 0 {
 		for _, d := range snap.Domains {
 			if !d.Enabled || !d.HTTPS || d.Cert.NotAfter.IsZero() {
